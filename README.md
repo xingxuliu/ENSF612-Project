@@ -1,2 +1,41 @@
-# ENSF612-Project
-Scalable Streaming Financial Fraud Detection Using Large-scale Data Analytics
+# ENSF612 - Group 5 - Project
+## Scalable Streaming Financial Fraud Detection Using Large-scale Data Analytics
+This project uses the labeled IEEE-CIS Fraud Detection dataset for model development.
+
+## Setup
+
+Use Python 3.13 and JDK 17. From the repository root, create a virtual environment and install the project dependencies.
+```
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+Select `.venv\Scripts\python.exe` as the project interpreter.
+
+## Prepare the input files
+
+The raw data is from the IEEE Computational Intelligence Society, IEEE-CIS Fraud Detection Dataset, Kaggle.
+https://www.kaggle.com/competitions/ieee-fraud-detection/data
+
+Extract `data/raw/IEEE-CIS Fraud Detection.zip` so the two CSVs are available at these paths.
+
+- `data/raw/train_transaction.csv`
+- `data/raw/train_identity.csv`
+
+## Inspect or regenerate the processed data
+
+Run the following command from the repository root to inspect the input tables and print the split statistics without exporting new files.
+```
+.\.venv\Scripts\python.exe -m src.data.data_preprocessing --inspect-only
+```
+
+To regenerate the output, move the existing directory `data/processed/` to a backup location before running:
+```
+.\.venv\Scripts\python.exe -m src.data.data_preprocessing
+```
+
+The script writes `processed_data.csv` under each of these directories:
+- `data/processed/train/`
+- `data/processed/validation/`
+- `data/processed/test/`
+
+To use the existing processed data, extract `processed_data.zip` inside each split directory.
