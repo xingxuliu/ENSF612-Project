@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 RAW_DIR = ROOT / "data" / "raw"
 PROCESSED_DIR = ROOT / "data" / "processed"
 SPLIT_NAMES = ("train", "validation", "test")
+AUDIT_DIR = ROOT / "results" / "data_audit"
 
 
 def start_spark(app_name):
@@ -42,6 +43,72 @@ def inspect_inputs(transactions, identity, transaction_count, identity_count):
     label_counts.withColumn(
         "percent", F.round(100.0 * F.col("count") / transaction_count, 4)
     ).orderBy("isFraud").show()
+
+
+def audit_table(data, path, row_count):
+    # Nulls, empty strings, and strings containing only spaces are counted as missing.
+    expressions = []
+
+    for name in data.columns:
+        value = F.col(name)
+        is_missing = (value.isNull() | (F.trim(value.cast("string")) == ""))
+        expressions.append(F.sum(F.when(is_missing, 1).otherwise(0)).alias(name))
+
+    missing_counts = data.agg(*expressions).first().asDict()
+
+    column_records = []
+
+    for field in data.schema.fields:
+        missing_count = int(missing_counts[field.name] or 0)
+
+        column_records.append(
+            {
+                "source_file": path.name,
+                "column": field.name,
+                "spark_type": field.dataType.simpleString(),
+                "missing_count": missing_count,
+                "missing_percent": (
+                    round(100.0 * missing_count / row_count, 4)
+                    if row_count > 0
+                    else 0.0
+                ),
+            }
+        )
+
+    # Count IDs that occur more than once.
+    duplicate_id_groups = (data.groupBy("TransactionID").count().filter(F.col("count") > 1).count())
+
+    file_record = {
+        "source_file": path.name,
+        "size_bytes": path.stat().st_size,
+        "rows_before_cleaning": row_count,
+        "columns": len(data.columns),
+        "missing_id_rows": int(missing_counts["TransactionID"] or 0),
+        "duplicate_id_groups": duplicate_id_groups,
+        "columns_with_missing_values": sum(
+            record["missing_count"] > 0
+            for record in column_records
+        ),
+    }
+
+    return file_record, column_records
+
+
+def save_audit_report(file_records, column_records):
+    # Refuse to overwrite an existing audit.
+    AUDIT_DIR.mkdir(parents=True, exist_ok=False)
+
+    tables = [("file_summary.csv", file_records), ("column_audit.csv", column_records)]
+
+    for filename, records in tables:
+        path = AUDIT_DIR / filename
+
+        with path.open("w", encoding="utf-8", newline="") as file:
+            writer = csv.DictWriter(file, fieldnames=list(records[0]))
+            writer.writeheader()
+            writer.writerows(records)
+
+    print(f"Data audit reports saved to {AUDIT_DIR}")
 
 
 def clean_keys(data, name, original_count):
@@ -87,6 +154,7 @@ def save_splits(data, expected_rows):
 
         for name in SPLIT_NAMES:
             split = data.filter(F.col("split") == name).drop("split")
+            split = split.repartition(32)
             folder = staged / name
             folder.mkdir(parents=True)
             output = folder / "processed_data.csv"
@@ -110,7 +178,10 @@ def save_splits(data, expected_rows):
     print(f"Prepared datasets saved to {PROCESSED_DIR}")
 
 
-def prepare_data(spark, inspect_only, validation_start_percent, test_start_percent):
+def prepare_data(spark, inspect_only, validation_start_percent, test_start_percent, audit_only=False):
+    if not (0 < validation_start_percent < test_start_percent < 100):
+        raise ValueError("Split percentages must satisfy 0 < validation start < test start < 100.")
+
     # Keep source features. Each model decides which features to use.
     transactions = spark.read.csv((RAW_DIR / "train_transaction.csv").as_uri(), header=True)
     identity = spark.read.csv((RAW_DIR / "train_identity.csv").as_uri(), header=True)
@@ -129,8 +200,28 @@ def prepare_data(spark, inspect_only, validation_start_percent, test_start_perce
     identity_count = identity.count()
     inspect_inputs(transactions, identity, transaction_count, identity_count)
 
+    # Audit the source tables.
+    transaction_file, transaction_columns = audit_table(
+        transactions,
+        RAW_DIR / "train_transaction.csv",
+        transaction_count,
+    )
+
+    identity_file, identity_columns = audit_table(
+        identity,
+        RAW_DIR / "train_identity.csv",
+        identity_count,
+    )
+
     transactions, row_count = clean_keys(transactions, "Transactions", transaction_count)
-    identity, _ = clean_keys(identity, "Identity", identity_count)
+    identity, clean_identity_count = clean_keys(identity, "Identity", identity_count)
+
+    transaction_file["rows_after_cleaning"] = row_count
+    transaction_file["removed_exact_duplicate_rows"] = (transaction_count - row_count)
+
+    identity_file["rows_after_cleaning"] = clean_identity_count
+    identity_file["removed_exact_duplicate_rows"] = (identity_count - clean_identity_count)
+
     invalid = transactions.filter(
         F.col("TransactionDT").isNull()
         | F.col("isFraud").isNull()
@@ -156,6 +247,7 @@ def prepare_data(spark, inspect_only, validation_start_percent, test_start_perce
         F.count("*").alias("rows"),
         F.sum("isFraud").alias("fraud_rows"),
         F.avg("has_identity").alias("identity_coverage"),
+        F.sum("has_identity").alias("identity_matches"),
         F.min("TransactionDT").alias("first_time"),
         F.max("TransactionDT").alias("last_time"),
     ).orderBy("first_time").collect()
@@ -164,6 +256,20 @@ def prepare_data(spark, inspect_only, validation_start_percent, test_start_perce
         raise ValueError("Expected non-empty train, validation, and test splits.")
     if sum(row["rows"] for row in stats) != row_count:
         raise ValueError("The identity join changed the transaction count.")
+
+    stats_by_name = {row["split"]: row for row in stats}
+    train = stats_by_name["train"]
+    validation = stats_by_name["validation"]
+    test = stats_by_name["test"]
+
+    if train["last_time"] >= validation["first_time"] or validation["last_time"] >= test["first_time"]:
+        raise ValueError("Chronological split time ranges overlap.")
+
+    matched_count = sum(row["identity_matches"] for row in stats)
+    print(f"Transactions retained by left join: {row_count:,}")
+    print(f"Transactions with identity: {matched_count:,}")
+    print(f"Transactions without identity: {row_count - matched_count:,}")
+
     for row in stats:
         print(f"{row['split']}: {row['rows']:,} rows, {row['fraud_rows']:,} fraud, "
               f"{row['identity_coverage']:.2%} identity coverage, "
@@ -171,6 +277,11 @@ def prepare_data(spark, inspect_only, validation_start_percent, test_start_perce
 
     if inspect_only:
         print("Inspection complete.")
+    elif audit_only:
+        save_audit_report(
+            [transaction_file, identity_file],
+            transaction_columns + identity_columns,
+        )
     else:
         expected_rows = {row["split"]: row["rows"] for row in stats}
         save_splits(data, expected_rows)
@@ -178,11 +289,13 @@ def prepare_data(spark, inspect_only, validation_start_percent, test_start_perce
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Inspect and prepare IEEE-CIS data.")
-    parser.add_argument("--inspect-only", action="store_true", help="Skip Data Export.")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--inspect-only", action="store_true", help="Print inspection results without exporting processed datasets.")
+    modes.add_argument("--audit-only", action="store_true", help="Save audit CSVs without exporting processed datasets.")
     args = parser.parse_args()
 
     spark = start_spark("Data Preprocessing")
     try:
-        prepare_data(spark, args.inspect_only, 60, 80)
+        prepare_data(spark, args.inspect_only, 60, 80, audit_only=args.audit_only)
     finally:
         spark.stop()

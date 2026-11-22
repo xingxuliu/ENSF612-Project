@@ -27,6 +27,10 @@ Run the following command from the repository root to inspect the input tables a
 ```
 .\.venv\Scripts\python.exe -m src.data.data_preprocessing --inspect-only
 ```
+To save file_summary.csv and column_audit.csv under results/data_audit/, run the following command.
+```
+.\.venv\Scripts\python.exe -m src.data.data_preprocessing --audit-only
+```
 
 To regenerate the output, move the existing directory `data/processed/` to a backup location before running:
 ```

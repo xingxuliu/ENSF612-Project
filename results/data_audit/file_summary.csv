@@ -1,0 +1,3 @@
+source_file,size_bytes,rows_before_cleaning,columns,missing_id_rows,duplicate_id_groups,columns_with_missing_values,rows_after_cleaning,removed_exact_duplicate_rows
+train_transaction.csv,683351067,590540,394,0,0,374,590540,0
+train_identity.csv,26529680,144233,41,0,0,38,144233,0
