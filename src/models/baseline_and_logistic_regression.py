@@ -65,6 +65,20 @@ def print_metrics(name, labels, scores, predictions):
     print(f"  Alerts: {alerts:,}/{len(labels):,} ({alerts / len(labels):.2%})")
 
 
+def print_budget_metrics(name, rows):
+    # Rank by fraud score and break ties by transaction ID.
+    ranked = sorted(rows, key=lambda row: (-row["score"], row["TransactionID"]))
+    budget_count = len(ranked) * 5 // 100
+
+    labels = [row["isFraud"] for row in ranked]
+    scores = [row["score"] for row in ranked]
+    flags = [int(index < budget_count) for index in range(len(ranked))]
+
+    print_metrics(f"{name} (top 5% review budget)", labels, scores, flags)
+    if budget_count:
+        print(f"  Lowest reviewed score: {scores[budget_count - 1]!r}")
+
+
 def main():
     spark = start_spark("Fraud Detection Baseline and Logistic Regression")
     classifier = LogisticRegression(
@@ -96,10 +110,12 @@ def main():
 
         # Collect only the fields needed for evaluation.
         rows = model.transform(validation).select(
+            "TransactionID",
             "isFraud",
             vector_to_array(F.col("probability"))[1].alias("score"),
             F.col("prediction").cast("int").alias("prediction"),
         ).collect()
+        print_budget_metrics("Logistic regression", rows)
         labels = [row["isFraud"] for row in rows]
 
         scores = np.array([row["score"] for row in rows], dtype=float)
