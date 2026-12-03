@@ -54,3 +54,12 @@ See `docs/streaming.md` for the design and results and `docs/dgim.md` for the al
 .venv/bin/python -m src.streaming.plot_streaming
 ```
 `score_stream` requires the extracted processed CSVs and JDK 17. Results and figures are written to `results/streaming/`.
+
+## Model evaluation and scalability experiments
+
+See `docs/model_evaluation.md` and `docs/scalability.md`. Each script sets the Spark driver memory to 4 GB; run them one at a time on machines with 8 GB of RAM.
+```
+.venv/bin/python -m src.models.evaluate_models          # model selection on validation, final test evaluation (~40 min)
+.venv/bin/python -m src.experiments.scalability         # 80 timed runs (~1 h 40 min)
+.venv/bin/python -m src.experiments.plot_results        # figures in results/models/ and results/scalability/
+```

@@ -1,0 +1,4 @@
+model,feature_set,num_features,class_weighting,params,train_seconds,test_rows,test_score_seconds,test_average_precision,test_roc_auc,budget_threshold,budget_flag_rate,budget_accuracy,budget_precision,budget_recall,budget_f1,budget_tn,budget_fp,budget_fn,budget_tp,best_f1_threshold,best_f1_flag_rate,best_f1_accuracy,best_f1_precision,best_f1_recall,best_f1_f1,best_f1_tn,best_f1_fp,best_f1_fn,best_f1_tp
+logistic_regression,large,318,none,regParam=0.001,73.92,118108,8.96,0.15458,0.80695,0.10727,0.06143,0.93017,0.2117,0.378,0.2714,108325,5719,2528,1536,0.149091,0.04365,0.94293,0.2403,0.3049,0.2688,110128,3916,2825,1239
+gbt,large,318,none,maxDepth=7;maxIter=50,227.73,118108,7.98,0.41395,0.86433,0.092929,0.06163,0.93861,0.2811,0.5034,0.3608,108811,5233,2018,2046,0.155464,0.03774,0.95673,0.3825,0.4195,0.4002,111292,2752,2359,1705
+majority_baseline,none,0,none,,0,118108,0,0.03441,0.5,1.0,0.0,0.96559,0.0,0.0,0.0,114044,0,4064,0,1.0,0.0,0.96559,0.0,0.0,0.0,114044,0,4064,0
