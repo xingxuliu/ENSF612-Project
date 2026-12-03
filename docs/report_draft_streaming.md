@@ -61,6 +61,16 @@ We key the sketch by `card1` (a card identifier field) and add one count per fla
 
 We evaluate widths w ∈ {32, 64, 128, 256, 512, 1024}, depths d ∈ {2, 4}, and both update rules.
 
+### 5.x.5 Distributed Count-Min Sketch
+
+Count-Min is **mergeable**: for two sketches built with the same width, depth and hash functions, the counter-wise sum of their tables is exactly the sketch of the union of their inputs, because each counter is a sum over the keys that hash to it. This makes the sketch naturally parallel:
+- each Spark partition builds a local sketch of its rows (`mapPartitions`), using the same seed so every partition uses the same hash functions;
+- the local sketches are combined with a tree reduction of counter-wise sums (`treeReduce`).
+
+The result is identical to a sequential sketch. Each task sends a fixed w · d table, regardless of how many rows or distinct keys it processed. The exact alternative, Spark's `groupBy(key).count()`, shuffles one partial count per distinct key per partition, so its traffic grows with key cardinality. Merging is exact only for standard update: conservative update depends on the order of arrivals, so merged conservative sketches remain upper bounds but differ from a sequential sketch.
+
+We count transactions per `card1` over all 590,540 labeled transactions (13,553 distinct cards), replicated 1×, 4× and 16× (up to 9.4 million rows), with 6, 24 and 96 partitions. The sketch has width 2,048 and depth 4, 64 KB with 64-bit counters.
+
 ---
 
 ## 6. Implementation — Streaming Components (subsection)
@@ -74,20 +84,24 @@ The streaming components are implemented in Python by the group; no streaming or
 | `src/streaming/score_stream.py` | Spark job: train, select threshold on validation, score test, write the stream |
 | `src/streaming/stream_simulation.py` | Replay and experiments; writes result CSVs |
 | `src/streaming/plot_streaming.py` | Figures |
+| `src/streaming/distributed_count_min.py` | Distributed Count-Min on Spark (`mapPartitions` + `treeReduce`) and the comparison with exact `groupBy` counting |
 | `tests/test_dgim.py`, `tests/test_count_min.py` | Unit tests |
 
 **Data structures.** DGIM stores buckets as one double-ended queue of timestamps per size level, `levels[k]` holding buckets of size 2^k, oldest first. Creating a bucket appends on the right, merging pops the two oldest on the left, and the oldest bucket overall is always at the left of the highest level. This keeps every operation O(1) apart from merge cascades. The running total of bucket sizes is updated on every change, so full-window queries do not scan the buckets. The exact counter is a `bytearray` ring buffer.
 
 **Separation of concerns.** The Spark job writes the scored test stream to CSV once. All streaming experiments then run in pure Python on that file in about ten seconds, so the summaries can be tested and re-run without retraining models.
 
-**Testing.** Twelve unit tests check that:
+**Testing.** Fourteen unit tests check that:
 - the exact counter matches a brute-force count;
 - DGIM stays within the 1/r bound for every window and for sub-windows, on random streams with several flag densities and on a bursty stream that imitates an attack;
 - the DGIM structural invariants hold after every update (r − 1 to r buckets per size, ordering by age, the running total, expiry);
 - the DGIM bucket count grows logarithmically;
 - Count-Min never underestimates and violates its ε·total bound for at most a δ fraction of keys;
 - conservative update is never worse than standard update;
-- the top-k tracker recovers the true heavy hitters.
+- the top-k tracker recovers the true heavy hitters;
+- merging sketches built on uneven partitions, including an empty one, reproduces the sequential sketch exactly, and sketches with different sizes, seeds or update rules are rejected.
+
+In addition, the distributed experiment checks at runtime that the Spark-built sketch of all 590,540 transactions is identical, counter for counter, to a sequential one.
 
 **Environment.** All experiments ran on an Apple M1 (8 cores, 8 GB RAM) with Python 3.13.3, PySpark 4.0.5 in local mode (`local[6]`, 8 shuffle partitions), and JDK 17.
 
@@ -181,6 +195,29 @@ On the logistic regression stream, the exact count exceeds the alarm level only 
 
 In every configuration and for both models, no card's overestimate exceeded the ε·total bound. Median update times across configurations were 869 ns for standard update, 1,301 ns for conservative update, and 130 ns for the exact dictionary.
 
+### 8.x.4 Distributed Count-Min Sketch
+
+**Table S5.** Per-card transaction counts over all labeled transactions (13,553 distinct cards) at `local[6]`: distributed sketch (w = 2,048, d = 4) vs exact `groupBy` count.
+
+| Rows | Partitions | Exact time | Sketch time | Sketch throughput | Exact shuffle | Sketch transfer |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 590,540 | 6 | 0.34 s | 0.44 s | 1.35 M rows/s | 0.80 MB | 0.39 MB |
+| 590,540 | 24 | 0.39 s | 0.43 s | 1.36 M rows/s | 1.68 MB | 1.57 MB |
+| 590,540 | 96 | 0.28 s | 0.67 s | 0.88 M rows/s | 2.96 MB | 6.29 MB |
+| 2,362,160 | 6 | 0.16 s | 1.43 s | 1.65 M rows/s | 1.07 MB | 0.39 MB |
+| 2,362,160 | 96 | 0.43 s | 1.60 s | 1.48 M rows/s | 6.31 MB | 6.29 MB |
+| 9,448,640 | 6 | 0.40 s | 5.31 s | 1.78 M rows/s | 1.26 MB | 0.39 MB |
+| 9,448,640 | 96 | 0.73 s | 7.35 s | 1.28 M rows/s | 11.47 MB | 6.29 MB |
+
+The exact shuffle counts one 16-byte record per distinct key per partition; the sketch transfer is one 64 KB table per partition.
+
+The distributed sketch was identical to the sequential sketch, and its total matched the row count in every run. Accuracy is the same at every partition count, since the merged sketch does not depend on partitioning:
+- top-10 recall 1.0;
+- mean overestimate 31.6 per card at 1× (theoretical bound ε·N = 784), maximum 403;
+- mean relative overestimate 12.5×, because most cards are rare and absorb collisions from the 13,553 keys sharing 2,048 columns per row.
+
+Replication multiplies every count, and every overestimate, by the replication factor.
+
 ---
 
 ## 9. Analysis and Discussion — Streaming (subsection)
@@ -202,6 +239,12 @@ In every configuration and for both models, no card's overestimate exceeded the 
 - However, only 926 distinct cards are ever flagged in the test stream, so the exact dictionary needs only about 59 Kbit. Count-Min needs comparable memory (64–128 Kbit) to match its per-card accuracy.
 
 The sketch's advantage is that its memory is fixed, whereas the dictionary grows with the number of distinct keys. It pays off for high-cardinality keys (for example card × address × email domain) or production volumes with millions of cards, not at the scale of this dataset.
+
+**Distributed Count-Min: exact merging, fixed communication, but not faster at this cardinality.** Mergeability makes the parallel sketch provably identical to the sequential one, which we confirmed on 590,540 transactions. Its communication is fixed at w · d counters per partition, independent of data size and key cardinality, while the exact `groupBy` shuffle grew 3.9× (2.96 → 11.47 MB) as data grew 16× at 96 partitions. The sketch sends less data only when each partition holds more than about 4,000 distinct keys (64 KB / 16 bytes per key). That holds at 16× with 6 partitions (3.2× less traffic) but not with many small partitions (2.1× more at 1× with 96).
+
+The exact count is also 1.1–13× faster. It runs as code-generated JVM aggregation, while the sketch hashes every key in Python workers, so the comparison partly reflects language overhead rather than the algorithm.
+
+Accuracy shows the other side of the trade-off. Width 2,048 is far below the 13,553 distinct cards, so rare cards are badly overestimated (12.5× on average), while the 10 most frequent cards are always found. At this cardinality, exact distributed counting is the better engineering choice. The sketch becomes the right tool when the key space is too large to shuffle or hold, for example millions of cards or composite keys, or when a long-running stream cannot keep an unbounded table of keys. Its bounded, mergeable state also suits combining per-node or per-time-period summaries.
 
 **Computational cost.** Both summaries cost well under a microsecond per transaction in interpreted Python:
 - DGIM is about 1.6× slower than the ring buffer (223 vs 143 ns median), because of deque and object overhead rather than algorithmic cost; both are amortized O(1).
@@ -225,6 +268,7 @@ DGIM sustains about 4 million updates per second per core and Count-Min 0.8–1.
 - DGIM tracked the number of flagged transactions in the last 20,000 with 3.5% mean error using 4.1% of the exact counter's memory (r = 5). Its alarm decisions matched exact counting with precision and recall of at least 0.93 for N ≥ 5,000 and r ≥ 3.
 - Together, DGIM and Count-Min detected and explained a GBT false-alarm burst caused by a single card, a concrete use of approximate stream summaries in fraud operations.
 - Count-Min identified the top-10 alerted cards in 7× less memory than exact counting. Its per-card accuracy advantage, however, needs a higher-cardinality key space than this dataset provides.
+- A distributed Count-Min on Spark, built from per-partition sketches merged with a tree reduction, produced a sketch identical to the sequential one on 590,540 transactions, with communication fixed at 64 KB per partition regardless of data size. At this dataset's 13,553 cards, exact distributed counting remained faster and more accurate.
 - **Future work:** time-based windows, Spark Structured Streaming for a live source, one DGIM per merchant or region to show the multi-stream memory benefit, and high-cardinality composite keys for Count-Min.
 
 ---
@@ -233,7 +277,7 @@ DGIM sustains about 4 million updates per second per core and Count-Min 0.8–1.
 
 | Student | Contribution |
 | --- | --- |
-| Moshood Awari-Yusuf | Streaming simulation (chronological replay of the scored test split); DGIM and exact sliding-window counter; Count-Min Sketch with conservative update and top-k tracking; unit tests; streaming experiments, figures and analysis |
+| Moshood Awari-Yusuf | Streaming simulation (chronological replay of the scored test split); DGIM and exact sliding-window counter; Count-Min Sketch with conservative update and top-k tracking; distributed Count-Min on Spark; unit tests; streaming experiments, figures and analysis |
 
 ---
 
