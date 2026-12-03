@@ -58,6 +58,25 @@ class CountMinSketch:
     def estimate(self, key):
         return min(row[c] for row, c in zip(self.table, self._columns(key)))
 
+    def merge(self, other):
+        """Add another sketch built with the same width, depth and seed.
+
+        Counter-wise addition makes Count-Min mergeable: sketches built on disjoint parts
+        of a stream sum to exactly the sketch of the whole stream, so the work can be
+        split across Spark partitions. This holds for standard update only; merged
+        conservative-update sketches still never underestimate but can differ from a
+        sketch built in one pass.
+        """
+        if (self.width, self.depth, self.hashes) != (other.width, other.depth, other.hashes):
+            raise ValueError("Only sketches with the same width, depth and hash functions can be merged.")
+        if self.conservative or other.conservative:
+            raise ValueError("Merging is exact only for standard-update sketches.")
+        for row, other_row in zip(self.table, other.table):
+            for c, value in enumerate(other_row):
+                row[c] += value
+        self.total += other.total
+        return self
+
     def error_bound(self):
         """Additive error epsilon * total, holding with probability 1 - delta."""
         epsilon = math.e / self.width

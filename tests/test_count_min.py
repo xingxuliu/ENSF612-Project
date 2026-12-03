@@ -62,6 +62,37 @@ class CountMinSketchTest(unittest.TestCase):
         self.assertEqual(sketch.memory_bits(), sketch.width * sketch.depth * 32)
 
 
+class MergeTest(unittest.TestCase):
+    def test_merged_partitions_equal_sequential_sketch(self):
+        keys = zipf_keys(20_000, 2_000, seed=6)
+        sequential = CountMinSketch(256, 4, seed=9)
+        for key in keys:
+            sequential.add(key)
+
+        # Uneven partitions, as Spark may produce, including an empty one.
+        bounds = [0, 7, 7, 5_000, 12_345, 20_000]
+        partials = []
+        for start, end in zip(bounds, bounds[1:]):
+            sketch = CountMinSketch(256, 4, seed=9)
+            for key in keys[start:end]:
+                sketch.add(key)
+            partials.append(sketch)
+        merged = partials[0]
+        for sketch in partials[1:]:
+            merged.merge(sketch)
+
+        self.assertEqual(merged.table, sequential.table)
+        self.assertEqual(merged.total, sequential.total)
+
+    def test_merge_rejects_incompatible_sketches(self):
+        with self.assertRaises(ValueError):
+            CountMinSketch(64, 4, seed=1).merge(CountMinSketch(64, 4, seed=2))
+        with self.assertRaises(ValueError):
+            CountMinSketch(64, 4, seed=1).merge(CountMinSketch(128, 4, seed=1))
+        with self.assertRaises(ValueError):
+            CountMinSketch(64, 4, seed=1, conservative=True).merge(CountMinSketch(64, 4, seed=1, conservative=True))
+
+
 class TopKTrackerTest(unittest.TestCase):
     def test_finds_heavy_hitters(self):
         keys = zipf_keys(30_000, 3_000, seed=4)

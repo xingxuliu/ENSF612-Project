@@ -14,13 +14,17 @@ SPLIT_NAMES = ("train", "validation", "test")
 AUDIT_DIR = ROOT / "results" / "data_audit"
 
 
-def start_spark(app_name):
-    spark = (
+def start_spark(app_name, master="local[6]", shuffle_partitions=8, driver_memory=None):
+    builder = (
         SparkSession.builder.appName(app_name)
-        .master("local[6]")
-        .config("spark.sql.shuffle.partitions", "8")
-        .getOrCreate()
+        .master(master)
+        .config("spark.sql.shuffle.partitions", str(shuffle_partitions))
     )
+    # In local mode the driver JVM runs the executors, so this caps Spark's heap.
+    # It only takes effect when the JVM is first launched.
+    if driver_memory:
+        builder = builder.config("spark.driver.memory", driver_memory)
+    spark = builder.getOrCreate()
     spark.sparkContext.setLogLevel("WARN")
     return spark
 
