@@ -225,3 +225,7 @@ __marimo__/
 # Data 
 /data/raw/
 /data/processed/
+
+# Regenerable scored streams (src/streaming/score_stream.py)
+/results/streaming/stream_*.csv
+!/results/streaming/stream_models.csv

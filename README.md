@@ -43,3 +43,14 @@ The script writes `processed_data.csv` under each of these directories:
 - `data/processed/test/`
 
 To use the existing processed data, extract `processed_data.zip` inside each split directory.
+
+## Streaming simulation, DGIM and Count-Min Sketch
+
+See `docs/streaming.md` for the design and results and `docs/dgim.md` for the algorithm. Run from the repository root (on Windows, use `.\.venv\Scripts\python.exe` in place of `.venv/bin/python`):
+```
+.venv/bin/python -m unittest discover -s tests -t .
+.venv/bin/python -m src.streaming.score_stream
+.venv/bin/python -m src.streaming.stream_simulation
+.venv/bin/python -m src.streaming.plot_streaming
+```
+`score_stream` requires the extracted processed CSVs and JDK 17. Results and figures are written to `results/streaming/`.
