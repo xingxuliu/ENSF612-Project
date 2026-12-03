@@ -69,7 +69,7 @@ GBT alert stream, with error measured on every full window:
 
 Disagreements happen only when the true count is near the alarm line. Larger windows smooth the count, so agreement improves with N. Logistic regression flags only 3.9% of test transactions, so its exact count never crosses the line for N ≥ 5,000. Precision and recall are undefined there and left blank in the CSV.
 
-**Case study: the GBT alert burst** (`fig_dgim_timeline.png`, around positions 87,000–93,000). Flags in the last 5,000 jump from about 250 to 1,122. Exact counting, DGIM r = 2 (1,062) and DGIM r = 5 (1,158) all show the spike. True fraud in the window is lower than usual (118 vs about 160), so the burst is a false-alarm storm. One card (`card1 = 15775`) produces 717 of the 988 alerts in that stretch, and the Count-Min top-k tracker identifies it.
+**Case study: the GBT alert burst** (`fig_dgim_timeline.png`, around positions 87,000–93,000). Flags in the last 5,000 jump from a typical level of about 240 to 1,122. Exact counting, DGIM r = 2 (1,062) and DGIM r = 5 (1,158) all show the spike. True fraud in the window is lower than usual (118 vs a median of 165), so the burst is a false-alarm storm. One card (`card1 = 15775`) produces 717 of the 988 alerts in that stretch, and the Count-Min top-k tracker identifies it.
 
 ### Count-Min Sketch vs exact dictionary (`results/streaming/count_min_results.csv`)
 
