@@ -1,0 +1,15 @@
+model,mode,ingest,batch_size,compared_transactions,max_abs_score_difference,flag_agreement,flagged_transactions,flag_rate,average_precision,precision,recall,recorded_test_average_precision
+gbt,one_shot,csv,118108,118108,0.0,1.0,6948,0.058828,0.41571,0.2946,0.5037,0.41395
+gbt,micro_batch,spark,1,100,0.0,1.0,,,,,,
+gbt,micro_batch,spark,10,1000,0.0,1.0,,,,,,
+gbt,micro_batch,spark,100,10000,0.0,1.0,,,,,,
+gbt,micro_batch,spark,1000,118108,0.0,1.0,6948,0.058828,0.41571,0.2946,0.5037,0.41395
+gbt,micro_batch,spark,10000,118108,0.0,1.0,6948,0.058828,0.41571,0.2946,0.5037,0.41395
+gbt,micro_batch,python,10,100,0.0,1.0,,,,,,
+logistic_regression,one_shot,csv,118108,118108,0.0,1.0,7255,0.061427,0.15458,0.2117,0.378,0.15458
+logistic_regression,micro_batch,spark,1,100,0.0,1.0,,,,,,
+logistic_regression,micro_batch,spark,10,1000,0.0,1.0,,,,,,
+logistic_regression,micro_batch,spark,100,10000,0.0,1.0,,,,,,
+logistic_regression,micro_batch,spark,1000,118108,0.0,1.0,7255,0.061427,0.15458,0.2117,0.378,0.15458
+logistic_regression,micro_batch,spark,10000,118108,0.0,1.0,7255,0.061427,0.15458,0.2117,0.378,0.15458
+logistic_regression,micro_batch,python,10,100,0.0,1.0,,,,,,
