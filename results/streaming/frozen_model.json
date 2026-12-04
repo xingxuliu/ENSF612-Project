@@ -1,0 +1,77 @@
+{
+  "created_at": "2026-12-04T08:10:03+00:00",
+  "description": "Validation-selected models frozen as recipes: refit from these settings on the train split (src/models/evaluate_models.py) and flag scores at or above the threshold.",
+  "selection": "highest validation average precision per model in results/models/validation_runs.csv",
+  "review_budget": 0.05,
+  "chosen_model": "gbt",
+  "git_commit": "eb9b3b3f9d353cfc835b09877b6761089fde8590",
+  "environment": {
+    "platform": "Windows-11-10.0.26300-SP0",
+    "processor": "AMD64 Family 25 Model 116 Stepping 1, AuthenticAMD",
+    "cpu_count": 16,
+    "python": "3.13.18",
+    "spark": "4.0.5",
+    "spark_master": "local[6]",
+    "spark_driver_memory": "4g"
+  },
+  "replay": {
+    "batch_sizes": [
+      1,
+      10,
+      100,
+      1000,
+      10000
+    ],
+    "full_stream_min_batch_size": 1000,
+    "max_batches_below_that": 100,
+    "warmup_batches": 5,
+    "ingest": "slices of the arrival-numbered test split cached in Spark",
+    "python_ingest_comparison": {
+      "batch_size": 10,
+      "batches": 10
+    }
+  },
+  "models": [
+    {
+      "model": "gbt",
+      "feature_set": "large",
+      "model_inputs": 318,
+      "class_weighting": "none",
+      "params": {
+        "maxDepth": 7,
+        "maxIter": 50
+      },
+      "seed": 42,
+      "threshold": 0.09272704802206166,
+      "threshold_rule": "top 5% of validation scores",
+      "validation_flag_rate": 0.049997,
+      "recorded_validation_average_precision": 0.54222,
+      "refit_validation_average_precision": 0.54255,
+      "refit_difference": 0.00033,
+      "train_seconds": 427.63,
+      "chosen_for_replay": true,
+      "test_average_precision": 0.41571,
+      "recorded_test_average_precision": "0.41395"
+    },
+    {
+      "model": "logistic_regression",
+      "feature_set": "large",
+      "model_inputs": 318,
+      "class_weighting": "none",
+      "params": {
+        "regParam": 0.001
+      },
+      "seed": null,
+      "threshold": 0.10726995491277247,
+      "threshold_rule": "top 5% of validation scores",
+      "validation_flag_rate": 0.049997,
+      "recorded_validation_average_precision": 0.38648,
+      "refit_validation_average_precision": 0.38648,
+      "refit_difference": 0.0,
+      "train_seconds": 45.59,
+      "chosen_for_replay": false,
+      "test_average_precision": 0.15458,
+      "recorded_test_average_precision": "0.15458"
+    }
+  ]
+}
