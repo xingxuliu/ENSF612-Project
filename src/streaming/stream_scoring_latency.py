@@ -370,7 +370,7 @@ def plot(latency_path, figure_path):
                                   label=f"{label}, median, Python-record ingest")
             if row["model"] == model and row["mode"] == "one_shot":
                 throughput_axis.axhline(float(row["throughput_tx_per_s"]), color=color, linestyle=":",
-                                        label=f"{label}, one Spark job (batch)")
+                                        label=f"{label}, one Spark job incl. CSV read")
 
     latency_axis.set(xscale="log", yscale="log", xlabel="Micro-batch size (transactions)",
                      ylabel="Latency per batch (ms)", title="Time from batch arrival to alerts")
