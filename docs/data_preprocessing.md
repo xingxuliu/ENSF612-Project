@@ -35,6 +35,38 @@ into the later split.
 | Validation | `8745798 <= TransactionDT < 12192900` | 118,108 | 4,611 | 19.60% | 8,745,798–12,192,842 |
 | Test | `TransactionDT >= 12192900` | 118,108 | 4,064 | 20.12% | 12,192,900–15,811,131 |
 
+## Missing-Value Audits
+
+Two missing-value audits are retained:
+
+| Audit | Dataset | Records |
+|---|---|---:|
+| `results/data_audit/column_audit.csv` | Full labelled transaction dataset | 590,540 |
+| `results/data_audit/training_column_audit.csv` | Training split | 354,324 |
+
+The original audit supports historical experiments.
+The training-only audit supports corrected medium and large
+feature selection without using validation or test statistics.
+
+The training-only audit examines 391 transaction columns,
+excluding `TransactionID`, `TransactionDT` and `isFraud`.
+
+The corrected feature selection thresholds are:
+
+- Non-V transaction features: at most 60% missing values.
+- V features: at most 50% missing values.
+
+The predefined small feature set remains unchanged.
+
+The training-only audit can be generated using:
+
+```bash
+python -m src.experiments.check_training_features
+```
+
+The audit does not modify the processed datasets or the
+original missing-value audit.
+
 ## Output
 
 Each split is exported as a UTF-8 file named `processed_data.csv` with a header row. The split directory identifies the dataset. 

@@ -14,7 +14,7 @@ The model scripts score the test split in one Spark job, and `score_stream.py` s
 
 ## Method
 
-1. **Freeze the selected models.** For each model family, the configuration with the highest validation average precision in `results/models/validation_runs.csv` is refit on the train split with the code of `evaluate_models.py`: GBT with the large feature set, `maxDepth=7`, `maxIter=50`, seed 42; logistic regression with the large feature set and `regParam=0.001`. The alert threshold flags the top 5% of validation scores. Spark cannot save models on Windows without `winutils.exe`, so each model is frozen as a recipe (settings, seed, threshold) in `frozen_model.json`, and the refit is checked against the recorded validation average precision.
+1. **Freeze the selected models.** For each model family, the configuration with the highest validation average precision in `results/models/validation_runs.csv` is refit on the train split with the code of `evaluate_models.py`: GBT with the large feature set, `maxDepth=7`, `maxIter=50`, seed 42; logistic regression with the large feature set and `regParam=0.001`. The alert threshold flags the top 5% of validation scores. Spark cannot save models on Windows without `winutils.exe`, so each model is frozen as a recipe (settings, seed, threshold) in `frozen_model.json`, and the refit is checked against the recorded validation average precision. These experiments retain the original large feature set (318 encoded inputs) and do not use the corrected training-only feature configurations.
 2. **Reference.** The whole test split is scored in one Spark job. This time includes reading and parsing the test CSV, as in `evaluate_models.py`.
 3. **Replay.** The 118,108 test transactions are numbered in arrival order (`TransactionDT`, then `TransactionID`), range-partitioned and cached in Spark, like the buffer of a streaming source. Each micro-batch of B transactions is the next slice of that buffer. Its time runs from the batch's arrival until its scores are back on the driver and compared with the frozen threshold.
    - B ∈ {1, 10, 100}: the first 100 batches. B ∈ {1,000, 10,000}: the whole stream.
@@ -57,7 +57,7 @@ The model scripts score the test split in one Spark job, and `score_stream.py` s
 
 **How data enters Spark matters more than the model.** Batches built from Python records cost about 12–13 s each on Windows, against 0.6–0.9 s for slices of data already in Spark. A diagnostic run that split one batch of 10 into phases found the extra time in the execution phase only, and the same with a 12-column query as with the 224-column one. So the cost comes from the Python-record path, not from planning the wide query. On Windows, Spark likely starts new Python worker processes for these jobs, because it cannot fork a reusable worker as it does on Linux and macOS; this explanation was not verified directly. A real streaming source, such as Kafka read by Spark Structured Streaming, delivers records to the JVM, which is what the cached in-Spark stream models.
 
-**What scaling up means here.** The test period holds 118,108 transactions over 41.9 days, on average one every 30.6 s. Scoring one transaction at a time (≈ 0.93 s for GBT) keeps up with about 33× that average rate. At B = 10,000, GBT's throughput is about 260,000× the average rate. These are upper bounds: real traffic has peaks above the average, which this dataset does not let us measure. For per-transaction decisions well below a second, Spark's per-job overhead would require a different serving path, for example a scorer built from the frozen model's parameters.
+**What scaling up means here.** The test period holds 118,108 transactions over 41.9 days, on average one every 30.6 s. Scoring one transaction at a time (≈ 0.93 s for GBT) keeps up with about 33× that average rate. At B = 10,000, GBT's throughput is about 260,000× the average rate. These ratios compare measured scoring throughput with the historical average transaction arrival rate and do not establish sustainable production throughput under peak traffic. For per-transaction decisions well below a second, Spark's per-job overhead would require a different serving path, for example a scorer built from the frozen model's parameters.
 
 ## Limitations
 
@@ -66,6 +66,7 @@ The model scripts score the test split in one Spark job, and `score_stream.py` s
 - B = 1 ran first and is slightly slower than B = 10 for both models, possibly from warm-up beyond the 5 excluded batches.
 - The one-job reference includes reading the CSV, while micro-batches read from the cache. Its throughput is therefore not a like-for-like comparison with large micro-batches.
 - One machine, one run per configuration, Spark local mode: no cluster network costs.
+- Measured latency excludes batch accumulation time, initial data loading and caching, incoming record preparation, and downstream DGIM and Count-Min processing. It is not end-to-end streaming latency.
 
 ## Running
 

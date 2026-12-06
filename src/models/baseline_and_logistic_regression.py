@@ -8,7 +8,8 @@ from pyspark.sql import functions as F
 from sklearn.metrics import average_precision_score, confusion_matrix, precision_recall_fscore_support
 from src.data.data_preprocessing import PROCESSED_DIR, start_spark
 
-
+# Historical fixed threshold retained for baseline comparison.
+# Validation-derived budget and percentile thresholds are evaluated separately.
 THRESHOLD = 0.104776
 # Feature selection.
 NUMERIC_FEATURES = ["TransactionAmt", "C1", "C2", "D1", "dist1", "V1"]
@@ -23,7 +24,7 @@ def read_data(spark, name):
         spark.read.option("header", True)
         .option("escape", '"')
         .option("multiLine", True)
-        .csv(path.as_uri())
+        .csv(str(path))
     )
 
     # Keep identifiers, time, and labels separate from the feature lists.

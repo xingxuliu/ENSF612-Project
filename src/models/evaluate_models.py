@@ -36,7 +36,8 @@ from src.data.data_preprocessing import PROCESSED_DIR, ROOT, start_spark
 OUTPUT_DIR = ROOT / "results" / "models"
 REVIEW_BUDGET = 0.05
 BINARY_FEATURE = "has_identity"
-
+TRAINING_AUDIT = ROOT / "results" / "data_audit" / "training_column_audit.csv"
+FEATURE_POLICIES = ("original", "training_only")
 # Feature sets of increasing size. "small" is the set used by the original model scripts.
 SMALL_NUMERIC = ["TransactionAmt", "C1", "C2", "D1", "dist1", "V1"]
 SMALL_CATEGORICAL = ["ProductCD", "card4", "card6", "M4", "DeviceType"]
@@ -74,21 +75,66 @@ def low_missing_v_columns(limit_percent=50.0):
         ]
 
 
-def feature_columns(feature_set):
+def feature_columns(feature_set, policy="original"):
+    if policy not in FEATURE_POLICIES:
+        raise ValueError(f"Unknown feature policy: {policy}")
+
     numeric, categorical = FEATURE_SETS[feature_set]
+    numeric, categorical = list(numeric), list(categorical)
+
+    # Preserve the fixed small feature set.
+    if feature_set == "small":
+        return numeric, categorical
+
+    # Preserve historical feature selection.
+    if policy == "original":
+        if feature_set == "large":
+            numeric += low_missing_v_columns()
+        return numeric, categorical
+
+    # Select features using training-only missingness.
+    with TRAINING_AUDIT.open(encoding="utf-8") as file:
+        missing = {
+            row["column"]: float(row["missing_percent"])
+            for row in csv.DictReader(file)
+        }
+
+    eligible = {
+        c for c, pct in missing.items()
+        if not (c.startswith("V") and c[1:].isdigit())
+        and pct <= 60
+        and c not in ("TransactionID", "TransactionDT", "isFraud")
+    }
+
+    # Require explicit typing for newly eligible features.
+    unknown = eligible - set(numeric + categorical)
+    if unknown:
+        raise ValueError(f"Unclassified eligible features: {sorted(unknown)}")
+
+    numeric = [c for c in numeric if c in eligible]
+    categorical = [
+        c for c in categorical
+        if c in eligible or c == "DeviceType"
+    ]
+
     if feature_set == "large":
-        numeric = numeric + low_missing_v_columns()
-    return list(numeric), list(categorical)
+        numeric += [
+            c for c, pct in missing.items()
+            if c.startswith("V") and c[1:].isdigit()
+            and pct <= 50
+        ]
+
+    return numeric, categorical
 
 
-def read_split(spark, name, feature_set):
-    numeric, categorical = feature_columns(feature_set)
+def read_split(spark, name, feature_set, policy="original"):
+    numeric, categorical = feature_columns(feature_set, policy)
     path = PROCESSED_DIR / name / "processed_data.csv"
     data = (
         spark.read.option("header", True)
         .option("escape", '"')
         .option("multiLine", True)
-        .csv(path.as_uri())
+        .csv(str(path))
     )
     return data.select(
         F.col("TransactionID").cast("long").alias("TransactionID"),
@@ -106,8 +152,8 @@ def add_class_weights(data, fraud_rate):
     return data.withColumn("weight", F.when(F.col("isFraud") == 1, fraud_weight).otherwise(legit_weight))
 
 
-def feature_stages(feature_set):
-    numeric, categorical = feature_columns(feature_set)
+def feature_stages(feature_set, policy="original"):
+    numeric, categorical = feature_columns(feature_set, policy)
     filled = [f"{c}_filled" for c in numeric]
     indexed = [f"{c}_index" for c in categorical]
     encoded = [f"{c}_encoded" for c in categorical]
@@ -191,10 +237,56 @@ def configurations(families, feature_sets):
                 for params in params_list:
                     yield family, feature_set, weighted, params
 
+def selected_configurations(families, feature_sets):
+    path = OUTPUT_DIR / "validation_runs.csv"
 
-def main(families, feature_sets):
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    validation_path = OUTPUT_DIR / "validation_runs.csv"
+    with path.open(encoding="utf-8") as file:
+        rows = list(csv.DictReader(file))
+
+    for family in families:
+        candidates = [
+            row for row in rows
+            if row["model"] == family
+            and row["feature_set"] in feature_sets
+        ]
+
+        if not candidates:
+            raise ValueError(f"No historical configuration for {family}")
+
+        best = max(
+            candidates,
+            key=lambda row: float(row["validation_average_precision"]),
+        )
+
+        params = {
+            k: float(v) if k == "regParam" else int(v)
+            for k, v in (
+                p.split("=") for p in best["params"].split(";")
+            )
+        }
+
+        yield (
+            family,
+            best["feature_set"],
+            best["class_weighting"] == "balanced",
+            params,
+        )
+
+def main(families, feature_sets, policy="training_only", selected_only=False):
+    output_dir = OUTPUT_DIR / policy
+
+    if selected_only:
+        output_dir = output_dir / "selected_only"
+
+    configs = list(
+        selected_configurations(families, feature_sets)
+        if selected_only
+        else configurations(families, feature_sets)
+    )
+
+    feature_sets = list(dict.fromkeys(config[1] for config in configs))
+    output_dir.mkdir(parents=True, exist_ok=True)
+    validation_path = output_dir / "validation_runs.csv"
     if validation_path.exists():
         validation_path.unlink()
 
@@ -204,19 +296,19 @@ def main(families, feature_sets):
         splits = {}
         fraud_rate = None
         for feature_set in feature_sets:
-            train = read_split(spark, "train", feature_set)
+            train = read_split(spark, "train", feature_set, policy)
             if fraud_rate is None:
                 counts = train.agg(F.count("*").alias("n"), F.sum("isFraud").alias("fraud")).first()
                 fraud_rate = counts["fraud"] / counts["n"]
             splits[feature_set] = {
                 "train": add_class_weights(train, fraud_rate).cache(),
-                "validation": read_split(spark, "validation", feature_set).cache(),
+                "validation": read_split(spark, "validation", feature_set, policy).cache(),
             }
 
-        for family, feature_set, weighted, params in configurations(families, feature_sets):
+        for family, feature_set, weighted, params in configs:
             train = splits[feature_set]["train"]
             validation = splits[feature_set]["validation"]
-            pipeline = Pipeline(stages=feature_stages(feature_set) + [make_classifier(family, params, weighted)])
+            pipeline = Pipeline(stages=feature_stages(feature_set, policy) + [make_classifier(family, params, weighted)])
 
             start = time.perf_counter()
             model = pipeline.fit(train)
@@ -243,17 +335,17 @@ def main(families, feature_sets):
                 best[family] = {"row": row, "model": model, "feature_set": feature_set,
                                 "validation": (labels, scores)}
 
-        evaluate_test(spark, best, fraud_rate)
+        evaluate_test(spark, best, fraud_rate, policy, output_dir)
     finally:
         spark.stop()
 
 
-def evaluate_test(spark, best, train_fraud_rate):
+def evaluate_test(spark, best, train_fraud_rate, policy, output_dir):
     test_rows = []
     curves = {}
 
     for family, entry in best.items():
-        test = read_split(spark, "test", entry["feature_set"])
+        test = read_split(spark, "test", entry["feature_set"], policy)
         start = time.perf_counter()
         labels, scores = collect_scores(entry["model"], test)
         score_seconds = time.perf_counter() - start
@@ -278,10 +370,10 @@ def evaluate_test(spark, best, train_fraud_rate):
         curves[family] = (precision, recall, test_rows[-1]["test_average_precision"])
 
         if family == "gbt":
-            names = feature_names(entry["model"], read_split(spark, "train", entry["feature_set"]))
+            names = feature_names(entry["model"], read_split(spark, "train", entry["feature_set"], policy))
             importances = entry["model"].stages[-1].featureImportances.toArray()
             ranked = sorted(zip(names, importances), key=lambda item: -item[1])[:20]
-            with (OUTPUT_DIR / "gbt_feature_importance.csv").open("w", encoding="utf-8", newline="") as file:
+            with (output_dir / "gbt_feature_importance.csv").open("w", encoding="utf-8", newline="") as file:
                 writer = csv.writer(file)
                 writer.writerow(["feature", "importance"])
                 writer.writerows((name, round(float(value), 5)) for name, value in ranked)
@@ -304,7 +396,7 @@ def evaluate_test(spark, best, train_fraud_rate):
         **threshold_metrics(labels, baseline_scores, 1.0, "best_f1"),
     })
 
-    path = OUTPUT_DIR / "test_results.csv"
+    path = output_dir / "test_results.csv"
     with path.open("w", encoding="utf-8", newline="") as file:
         fields = list(dict.fromkeys(key for row in test_rows for key in row))
         writer = csv.DictWriter(file, fieldnames=fields)
@@ -315,7 +407,7 @@ def evaluate_test(spark, best, train_fraud_rate):
                                    "budget_precision", "budget_recall", "budget_f1", "best_f1_f1")})
 
     # Downsampled precision-recall curves for plotting.
-    with (OUTPUT_DIR / "test_pr_curves.csv").open("w", encoding="utf-8", newline="") as file:
+    with (output_dir / "test_pr_curves.csv").open("w", encoding="utf-8", newline="") as file:
         writer = csv.writer(file)
         writer.writerow(["model", "recall", "precision", "average_precision"])
         for family, (precision, recall, ap) in curves.items():
@@ -324,13 +416,13 @@ def evaluate_test(spark, best, train_fraud_rate):
                 writer.writerow([family, round(float(r), 5), round(float(p), 5), ap])
         writer.writerow(["majority_baseline", 0.0, round(float(labels.mean()), 5), round(float(labels.mean()), 5)])
         writer.writerow(["majority_baseline", 1.0, round(float(labels.mean()), 5), round(float(labels.mean()), 5)])
-    print(f"Results saved to {OUTPUT_DIR}")
+    print(f"Results saved to {output_dir}")
 
 
 def test_labels_for_baseline(spark):
     path = PROCESSED_DIR / "test" / "processed_data.csv"
     rows = spark.read.option("header", True).option("escape", '"').option("multiLine", True) \
-        .csv(path.as_uri()).select(F.col("isFraud").cast("int")).collect()
+        .csv(str(path)).select(F.col("isFraud").cast("int")).collect()
     return np.array([row[0] for row in rows], dtype=int)
 
 
@@ -339,5 +431,21 @@ if __name__ == "__main__":
     parser.add_argument("--models", nargs="+", choices=["logistic_regression", "gbt"],
                         default=["logistic_regression", "gbt"])
     parser.add_argument("--feature-sets", nargs="+", choices=list(FEATURE_SETS), default=list(FEATURE_SETS))
+    parser.add_argument(
+        "--feature-policy",
+        choices=FEATURE_POLICIES,
+        default="training_only",
+        help="Feature selection policy (default: training_only).",
+    )
+    parser.add_argument(
+    "--selected-only",
+    action="store_true",
+    help="Evaluate previously selected validation configurations only.",
+    )
     args = parser.parse_args()
-    main(args.models, args.feature_sets)
+    main(
+    args.models,
+    args.feature_sets,
+    args.feature_policy,
+    args.selected_only,
+    )

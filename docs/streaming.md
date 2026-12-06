@@ -1,6 +1,6 @@
 # Streaming Simulation, DGIM and Count-Min Sketch
 
-The group wrote these components itself; no library supplies them:
+DGIM, Count-Min Sketch, exact counting baselines and stream replay logic are custom implementations. Model training and distributed execution use Apache Spark.
 
 | File | Purpose |
 | --- | --- |
@@ -14,12 +14,12 @@ The group wrote these components itself; no library supplies them:
 
 ## Pipeline
 
-1. **Train (Spark MLlib, `local[6]`).** Logistic regression and gradient-boosted trees (GBT) are trained on the train split, using the same features and settings as `src/models/`.
+1. **Train (Spark MLlib, `local[6]`).** Logistic regression and GBT are trained on the training split using the original small feature set (30 encoded inputs), with no class weighting. Logistic regression uses regParam=0.01 and maxIter=50. GBT uses maxDepth=5, maxIter=50, stepSize=0.1 and seed=42. These fixed configurations support the streaming analytics experiments and differ from the validation-selected large-feature models used in scoring latency experiments.
 2. **Fix the alert threshold on validation.** The threshold is the score that flags the top 5% of validation transactions, the same review budget the model scripts use. It is then frozen, so no test information reaches it.
 3. **Score the test split.** The 118,108 test transactions are sorted by `TransactionDT` (ties broken by `TransactionID`). Each gets a score and `flagged = score >= threshold`.
 4. **Replay.** Transactions arrive one at a time. Each flag bit updates DGIM and the exact window counter. Each flagged transaction's `card1` updates the Count-Min Sketch and the exact dictionary.
 
-The test split is the stream, so every statistic below comes from data that no model or threshold ever saw.
+The chronological test split is used for replay. The small-feature models are fitted on training data, and their alert thresholds are determined using validation data.
 
 ## Why count model-flagged transactions in a sliding window
 
@@ -40,7 +40,7 @@ A monitor would track this rate for many streams at once (per merchant, region o
 | Logistic regression | 8.9 s | 97,325 tx/s | 0.1048 | 3.91% | 0.137 | 0.197 | 0.224 | 0.210 |
 | GBT | 57.1 s | 46,315 tx/s | 0.1014 | 5.53% | 0.327 | 0.255 | 0.409 | 0.314 |
 
-The test fraud rate is 3.44%. GBT flags 5.53% of test transactions even though its threshold flagged exactly 5% of validation. This is score drift between periods, the kind of change a window monitor should catch.
+The test fraud rate is 3.44%. GBT flags 5.53% of test transactions using a threshold selected for an approximately 5% validation review budget. This change in alert rate illustrates the value of monitoring model-generated alerts over time.
 
 ### DGIM vs exact counting (`results/streaming/dgim_results.csv`)
 
@@ -56,8 +56,8 @@ GBT alert stream, with error measured on every full window:
 | 20,000 | 3 | 0.070 | 0.136 | 0.207 | 0.333 | 28 | 532 | 20,015 | 2.7% |
 | 20,000 | 5 | 0.035 | 0.070 | 0.110 | 0.200 | 43 | 817 | 20,015 | 4.1% |
 
-- **Error depends on r, not N.** Mean error is about 11% at r = 2, 7% at r = 3 and 4% at r = 5. The maximum always stays under the 1/r bound. Logistic regression gives the same pattern.
-- **Memory grows with log N for DGIM and with N for exact counting.** At N = 20,000, DGIM with r = 5 uses 4% of the exact counter's memory and averages 3.5% error.
+- **Observed mean error is primarily influenced by r.** Mean error is about 11% at r = 2, 7% at r = 3 and 4% at r = 5. The maximum always stays under the 1/r bound. Logistic regression gives the same pattern.
+- **Theoretical memory grows as O(r log² N) for DGIM and O(N) for exact counting.** At N = 20,000, DGIM with r = 5 uses 4% of the exact counter's memory and averages 3.5% error.
 - **Update time is about 225 ns for DGIM and about 145 ns for exact, in Python.** Both are amortized O(1). The difference comes from Python object overhead for the bucket deques, not from algorithmic cost. The ring buffer is a single array write, while DGIM sometimes cascades merges.
 
 **Alarm agreement.** The alarm fires when the window holds more than 7.5% flagged transactions (1.5× the budget). For GBT it fires in thousands of windows. Treating the exact counter's alarms as ground truth, DGIM's alarms score as follows:
@@ -86,9 +86,9 @@ The stream is GBT flagged transactions keyed by `card1`: 6,533 alerts on 926 dis
 | 1,024 | conservative | 131,072 | 0.04 | 3 | 97% | 1.0 |
 | Exact dictionary | | 59,264 | 0 | 0 | 100% | 1.0 |
 
-- **Overestimates stay within the guarantee.** Count-Min never underestimates. No card exceeded the ε·total additive bound in any configuration.
+- **Overestimation and error bounds.** Count-Min never underestimates for positive increments. No card exceeded the ε·total additive bound in the tested configurations. The theoretical upper error bound is probabilistic.
 - **Conservative update roughly halves the error at the same memory.**
-- **Top-k identification is the strong use case.** Top-10 alerted cards are recovered fully from 8 Kbit with conservative update, 7× less memory than the exact dictionary, even though individual counts are off.
+- **Top-k identification is the strong use case.** Top-10 alerted cards are recovered fully from 8 Kbit with conservative update, 7× less memory than the exact dictionary, even though individual counts are off. The reported sketch memory excludes the additional O(k) storage of the top-k tracker.
 - **At this scale the exact dictionary is competitive.** It needs only about 59 Kbit because just 926 cards ever get flagged. Count-Min memory is fixed by (width, depth), while the dictionary grows with the number of distinct keys. The sketch therefore pays off at higher cardinality, for example keys combining card, address and email domain, or production volumes with millions of cards. This is a limitation of the dataset and should be discussed in the report.
 
 ### Distributed Count-Min Sketch (`results/streaming/distributed_count_min.csv`)
@@ -109,10 +109,10 @@ Setup: count transactions per `card1` over all 590,540 labeled transactions (13,
 | 9,448,640 | 6 | 0.40 s | 5.31 s | 1.78 M rows/s | 1.26 MB | 0.39 MB |
 | 9,448,640 | 96 | 0.73 s | 7.35 s | 1.28 M rows/s | 11.47 MB | 6.29 MB |
 
-The exact shuffle counts one 16-byte record per distinct card per partition, after map-side combining. The sketch transfer is one 64 KB table per partition.
+The estimated exact shuffle volume assumes one 16-byte record per distinct card per partition after map-side combining. The estimated sketch transfer is one 64 KB table per partition. These are theoretical payload estimates, not measured network traffic.
 
 - **Exactness of merging is confirmed.** The merged sketch's total always equals the row count.
-- **Accuracy (all runs):** top-10 recall 1.0, a mean overestimate of 31.6 per card at 1× (the theoretical bound is ε·N = 784), and a maximum of 403. Because 13,553 distinct cards share 2,048 columns per row, rare cards are dominated by collisions: the mean *relative* overestimate is 12.5×. Replication scales every count, and so every overestimate, by the same factor.
+- **Accuracy (all runs):** top-10 recall 1.0, a mean overestimate of 31.6 per card at 1× (the theoretical bound is ε·N = 784), and a maximum of 403. Because 13,553 distinct cards share 2,048 columns per row, rare cards are dominated by collisions: the mean *relative* overestimate is 12.5×. Replication scales every count, and so every overestimate, by the same factor. Distributed top-10 recall is evaluated using the known distinct keys from the exact dictionary.
 - **Exact counting is faster here.** Spark's `groupBy` is 1.1–13× faster, because it runs as compiled JVM code, while the sketch hashes every key in Python workers.
 - **Data sent between tasks:** the sketch sends a fixed 64 KB per partition, independent of row count and key cardinality. The exact shuffle grows with distinct keys per partition, and with data size because each partition sees more distinct keys. The sketch sends less only when partitions hold more than about 4,000 distinct keys each (16 bytes per key vs 64 KB per table). That is true at 16× with 6 partitions (3.2× less) but not at 1× with 96 partitions (2.1× more).
 

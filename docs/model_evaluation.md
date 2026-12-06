@@ -1,43 +1,123 @@
 # Model Evaluation
 
-`src/models/evaluate_models.py` selects models on validation and evaluates them once on the test split.
+`src/models/evaluate_models.py` trains fraud detection models, selects configurations using validation average precision and evaluates selected models on the chronological test split.
 
 ## Procedure
 
-1. **Grid.** Logistic regression and gradient-boosted trees (GBT) are trained on the train split for each feature set and class-weighting option:
-   - Feature sets: small, medium, large. See `FEATURE_SETS`; the large set adds the V columns with ≤ 50% missing values, read from `results/data_audit/column_audit.csv`.
-   - Class weighting: none, or balanced.
-   - On the large set, a small hyperparameter grid also runs: logistic regression `regParam` ∈ {0.001, 0.01, 0.1}; GBT (`maxDepth`, `maxIter`) ∈ {(5, 50), (7, 50), (5, 100)}.
-2. **Scoring on validation.** Each run is scored on validation. Results go to `results/models/validation_runs.csv`.
-3. **Selection.** The configuration with the best validation average precision is selected per model.
-4. **Thresholds.** Two thresholds are fixed on validation: the top-5% review budget, and the threshold that maximizes F1.
-5. **Test evaluation.** The selected models and the majority-class baseline are evaluated once on test, giving `test_results.csv`, `test_pr_curves.csv` and `gbt_feature_importance.csv`.
+1. **Feature selection.** Two feature policies are supported:
+   - `original`: preserves the historical feature definitions and full-dataset missing-value audit.
+   - `training_only`: uses missing-value statistics calculated exclusively from the training split for medium and large feature selection.
 
-| Feature set | Columns | Model inputs (after one-hot encoding) |
-| --- | ---: | ---: |
-| Small (original set from `baseline_and_logistic_regression.py`) | 12 | 30 |
-| Medium (non-V transaction columns with ≤ 60% missing) | 45 | 138 |
-| Large (medium + V columns with ≤ 50% missing) | 225 | 318 |
+   Non-V transaction features use a maximum missing-value
+   threshold of 60%, and V features use 50%. The predefined small feature set remains unchanged.
+
+2. **Training.** Logistic regression and GBT are trained on the training split. Imputation, categorical encoding and model fitting use training data only. Balanced class weights, when enabled, are calculated from training labels.
+
+3. **Hyperparameter grid.** The large feature set evaluates:
+   - Logistic regression: regParam = 0.001, 0.01, 0.1.
+   - GBT: (maxDepth, maxIter) = (5, 50), (7, 50), (5, 100).
+   - Class weighting: none or balanced.
+
+4. **Validation.** Configurations are ranked by validation
+   average precision.
+
+5. **Threshold selection.** The top-5% review-budget threshold and maximum-F1 threshold are determined on validation data.
+
+6. **Test evaluation.** Selected models and the majority
+   baseline are evaluated on the test split without adjusting model parameters or thresholds using test results.
+
+## Feature Sets
+
+| Feature set | Original columns | Training-only columns |
+|---|---:|---:|
+| Small | 12 | 12 |
+| Medium | 45 | 40 |
+| Large | 225 | 209 |
+
+Column counts include `has_identity` and exclude identifiers, timestamps and the target label.
+
+The original encoded feature counts are 30, 138 and 318 for small, medium and large respectively. The corrected large feature set contains 294 encoded inputs.
+
+The training-only policy removes five medium features
+(`dist1`, `M5`, `M7`, `M8`, `M9`) and eleven additional large features (`V1`–`V11`). The small feature set remains unchanged.
 
 ## Results
 
-| Model (selected) | Validation AP | Test AP | Test ROC-AUC | Budget P / R / F1 | Best-F1 P / R / F1 |
-| --- | ---: | ---: | ---: | --- | --- |
-| Majority baseline | — | 0.034 | 0.500 | 0 / 0 / 0 | 0 / 0 / 0 |
-| Logistic regression (large, `regParam` 0.001, no weights) | 0.386 | 0.155 | 0.807 | 0.212 / 0.378 / 0.271 | 0.240 / 0.305 / 0.269 |
-| GBT (large, depth 7, 50 trees, no weights) | 0.542 | 0.414 | 0.864 | 0.281 / 0.503 / 0.361 | 0.383 / 0.420 / 0.400 |
+### Original Feature Policy
 
-- **Feature selection matters most.** GBT validation AP rises from 0.41 (small) to 0.50–0.52 (medium and large).
-- **Class weighting has little effect** on these ranking-based metrics.
-- **Performance drops from validation to test.** This is partly because the fraud rate is lower in test (3.44% vs 3.90%), and partly temporal drift. The drop is strongest for logistic regression on the large set.
+| Model | Validation AP | Test AP | Test ROC-AUC | Budget P / R / F1 |
+|---|---:|---:|---:|---|
+| Majority baseline | — | 0.03441 | 0.50000 | 0 / 0 / 0 |
+| Logistic regression | 0.38648 | 0.15458 | 0.80695 | 0.2117 / 0.3780 / 0.2714 |
+| GBT | 0.54222 | 0.41395 | 0.86433 | 0.2811 / 0.5034 / 0.3608 |
 
-The figures are `fig_test_pr_curves.png` and `fig_feature_sets.png`. The full discussion is in `report_draft_main.md`.
+### Training-Only Feature Policy
+
+All 12 large-feature configurations were evaluated using the training-only feature policy. The selected configurations remained:
+
+- Logistic regression: regParam=0.001, no class weighting.
+- GBT: maxDepth=7, maxIter=50, no class weighting.
+
+| Model | Validation AP | Test AP | Test ROC-AUC | Budget P / R / F1 |
+|---|---:|---:|---:|---|
+| Majority baseline | — | 0.03441 | 0.50000 | 0 / 0 / 0 |
+| Logistic regression | 0.38065 | 0.14906 | 0.80573 | 0.2108 / 0.3730 / 0.2694 |
+| GBT | 0.54260 | 0.39391 | 0.86246 | 0.2856 / 0.5180 / 0.3682 |
+
+Corrected results are stored in
+`results/models/training_only/large_grid/`.
+
+### Feature Selection Sensitivity
+
+| Metric | Logistic Regression | GBT |
+|---|---:|---:|
+| Original validation AP | 0.38648 | 0.54222 |
+| Training-only validation AP | 0.38065 | 0.54260 |
+| Original training time (s) | 139.34 | 751.39 |
+| Training-only training time (s) | 80.01 | 331.47 |
+
+The corrected large feature set reduces encoded model inputs from
+318 to 294 (7.55%).
+
+Sensitivity results are stored in
+`results/models/feature_selection_sensitivity.csv`.
+
+### Findings and Limitations
+
+- GBT achieves the highest validation and test average precision under both feature policies.
+- Training-only selection reduces test AP by 3.57% for logistic regression and 4.84% for GBT.
+- Corrected GBT recall increases from 50.34% to 51.80%, while the test flag rate increases from 6.163% to 6.241%.
+- Validation-to-test performance differences may reflect changes in fraud prevalence and temporal distribution.
+- Sensitivity training times are based on single runs and may reflect caching, warm-up and system variability.
+- The corrected evaluation reuses the historical test split and is not a fresh independent holdout evaluation.
+- Historical scalability and streaming results retain their original feature configurations.
+
+Existing figures `fig_test_pr_curves.png` and
+`fig_feature_sets.png` represent the original feature policy.
 
 ## Running
 
-```
-.venv/bin/python -m src.models.evaluate_models                 # about 40 min on an Apple M1, 8 GB
-.venv/bin/python -m src.experiments.plot_results --parts models
+Run the full model evaluation using the training-only feature policy:
+
+```bash
+python -m src.models.evaluate_models --feature-policy training_only
 ```
 
-Options: `--models logistic_regression gbt`, `--feature-sets small medium large`. The script sets the Spark driver memory to 4 GB.
+Evaluate only the previously selected configurations:
+
+```bash
+python -m src.models.evaluate_models --feature-policy training_only --feature-sets large --selected-only
+```
+
+Options:
+- `--models logistic_regression gbt`
+- `--feature-sets small medium large`
+- `--feature-policy {original,training_only}`
+- `--selected-only`
+
+The Spark driver memory is set to 4 GB.
+
+Historical results are retained in `results/models/`.
+New evaluations are saved under the corresponding feature policy directory.
+Selected-only evaluations use a separate `selected_only/` subdirectory.
+The existing `training_only/large_grid/` directory contains the archived corrected large-feature experiment. New large-feature evaluations are written directly to `training_only/`.
