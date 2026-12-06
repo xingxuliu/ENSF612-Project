@@ -198,7 +198,7 @@ def threshold_metrics(labels, scores, threshold, prefix):
     tn, fp, fn, tp = confusion_matrix(labels, flags, labels=[0, 1]).ravel()
     precision, recall, f1, _ = precision_recall_fscore_support(labels, flags, average="binary", zero_division=0)
     return {
-        f"{prefix}_threshold": round(threshold, 6),
+        f"{prefix}_threshold": float(threshold),
         f"{prefix}_flag_rate": round(float(flags.mean()), 5),
         f"{prefix}_accuracy": round(float((tp + tn) / len(labels)), 5),
         f"{prefix}_precision": round(float(precision), 4),
