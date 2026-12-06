@@ -16,10 +16,12 @@
 3. How does DGIM compare with exact sliding-window counting in estimating the number of model-flagged transactions among the most recent N transactions, in terms of estimation error, memory usage and processing cost?
 
 **Contributions.**
-- A reproducible Spark pipeline with a chronological 60/20/20 split, so that every model is trained on the past and evaluated on the future, with no leakage of future information.
-- A comparison of a majority-class baseline, logistic regression and gradient-boosted trees across three feature sets (12, 45 and 225 input columns including `has_identity`, expanding to 30, 138 and 318 model inputs), with and without class weighting, selected on validation and evaluated once on the test period.
-- Scalability experiments on data volume (25% of the training data up to 4× replication), cores (1–8), partitions (2–128) and feature dimensionality, measuring training time, throughput, speedup and peak memory.
-- Our own implementations of DGIM and the Count-Min Sketch, applied to the model's alert stream, with unit tests of their theoretical guarantees and an evaluation against exact baselines, including a case study in which the two summaries together detect and explain a false-alarm burst.
+- A reproducible Spark pipeline with a chronological 60/20/20 split, training-only preprocessing and a corrected training-only feature selection policy.
+- A comparison of a majority-class baseline, logistic regression and gradient-boosted trees across three feature sets, with and without class weighting, including a sensitivity analysis of the feature selection policy.
+- Scalability experiments on data volume, cores, partitions and feature dimensionality, measuring training time, throughput, speedup, parallel efficiency and peak JVM memory.
+- Custom implementations of DGIM and Count-Min Sketch, including conservative updates, approximate top-k tracking and distributed sketch aggregation, evaluated against exact counting baselines.
+- Micro-batch scoring latency experiments and an alert-burst case study demonstrating the operational value of stream monitoring.
+- Integration testing and documented component interfaces to verify data consistency, chronological ordering, model configuration traceability and compatibility between pipeline components.
 
 ---
 
@@ -53,7 +55,7 @@ Both are UTF-8 CSV files with a header row (58 MB compressed). They are joined o
 
 ### 4.3 Data quality
 
-- **Missing values are pervasive.** 374 of 394 transaction columns and 38 of 41 identity columns contain missing values. 174 transaction columns are more than 50% missing. `dist2` is 94% missing, and `D6`–`D9`, `D12`–`D14` are 87–93% missing. The V columns come in blocks that share the same missingness pattern (about 0%, 13–15%, 29%, 47%, 76–78% or 86% missing), which suggests each block comes from a different data source.
+- **Missing values are pervasive.** 374 of 394 transaction columns and 38 of 41 identity columns contain missing values. 174 transaction columns are more than 50% missing. `dist2` is 94% missing, and `D6`–`D9`, `D12`–`D14` are 87–93% missing. The V columns come in blocks that share the same missingness pattern (about 0%, 13–15%, 29%, 47%, 76–78% or 86% missing).
 - **Identity information is sparse.** Only 144,233 transactions (24.4%) have an identity record. A left join keeps every transaction, and a `has_identity` flag records whether a match exists.
 - **No duplicates or invalid keys.** The audit found no missing or repeated `TransactionID`s in either table, and every transaction has a timestamp and a valid binary label.
 - **Class imbalance.** 3.50% fraud overall. A model that never predicts fraud scores 96.5% accuracy, which is why we evaluate with average precision, precision, recall and F1 instead.
@@ -63,7 +65,7 @@ The column-level audit is saved in `results/data_audit/column_audit.csv`.
 ### 4.4 Cleaning and transformation
 
 1. **Validation and join.** Both tables are checked for missing and repeated IDs; exact duplicates would be collapsed and conflicting duplicates stop the pipeline. A left join on `TransactionID` adds the identity columns and `has_identity`.
-2. **Chronological split.** Transactions are ordered by `TransactionDT` and split at the 60% and 80% row positions; transactions sharing a boundary timestamp go to the later split. This replaces the random split in the proposal: a random split would let models learn from transactions that happen after the ones they are evaluated on, inflating results.
+2. **Chronological split.** Transactions are ordered by `TransactionDT` and split at the 60% and 80% row positions; transactions sharing a boundary timestamp go to the later split. This clarifies the splitting methodology in the proposal and ensures that models are trained on earlier transactions and evaluated on later transactions.
 
 | Split | Time range (`TransactionDT`) | Rows | Fraud rows | Fraud rate | Identity coverage |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -76,19 +78,27 @@ The column-level audit is saved in `results/data_audit/column_audit.csv`.
    - Categorical columns are indexed (`StringIndexer`, with an extra index for unseen or missing values) and one-hot encoded.
    - All inputs are assembled into one feature vector (`VectorAssembler`).
 
-   Because the imputer and encoders are fitted on training data only, no validation or test statistics leak into the model.
+   Because the imputer and encoders are fitted on training data only, their fitted statistics do not use validation or test data. Feature selection is addressed separately in Section 4.5.
 
 ### 4.5 Feature sets (feature selection)
 
-To study feature dimensionality (research question 2), we compare three nested feature sets. Selection is by missingness, using the audit, rather than by looking at the target, so it cannot overfit the validation data.
+To study feature dimensionality (research question 2), we compare three nested feature sets. The original feature policy uses missing-value statistics from the full labeled dataset. Although this selection does not use fraud labels, it incorporates information about the validation and test feature distributions.
 
-| Set | Numeric | Categorical | Vector size | Rule |
-| --- | ---: | ---: | ---: | --- |
-| Small | 6 | 5 | 30 | The original hand-picked set: `TransactionAmt`, `C1`, `C2`, `D1`, `dist1`, `V1`, `ProductCD`, `card4`, `card6`, `M4`, `DeviceType`, plus `has_identity` |
-| Medium | 30 | 14 | 138 | All non-V transaction columns with ≤ 60% missing: amount, card, address, `dist1`, `C1`–`C14`, eight D columns, `ProductCD`, `card4`, `card6`, `P_emaildomain`, `DeviceType`, `M1`–`M9` |
-| Large | 210 | 14 | 318 | Medium plus the 180 V columns with ≤ 50% missing |
+A corrected training-only policy calculates missing-value statistics exclusively from the training split. The predefined small feature set remains unchanged.
 
-The vector size is larger than the column count because each categorical column expands into one indicator per category.
+| Set | Original columns | Training-only columns | Original encoded inputs | Training-only encoded inputs |
+| --- | ---: | ---: | ---: | ---: |
+| Small | 12 | 12 | 30 | 30 |
+| Medium | 45 | 40 | 138 | Not evaluated |
+| Large | 225 | 209 | 318 | 294 |
+
+Column counts include `has_identity`.
+
+The small set contains six numeric and five categorical features, plus `has_identity`. The medium set uses selected non-V features with a maximum missingness threshold of 60%, while the large set adds V features with at most 50% missingness.
+
+The training-only policy removes `dist1`, `M5`, `M7`, `M8`, `M9` and eleven additional V features (`V1`–`V11`) from the large set.
+
+The vector size is larger than the column count because categorical features are one-hot encoded. Historical and corrected feature configurations are evaluated separately.
 
 ### 4.6 Limitations and biases
 
@@ -97,6 +107,7 @@ The vector size is larger than the column count because each categorical column 
 - **Label definition.** According to the data provider, a transaction is labeled fraud when a chargeback is reported. Later transactions linked to the same account, email or billing address are also labeled fraud for a period afterwards. Labels therefore describe entities as much as individual transactions, and some fraud may be unreported (labeled legitimate).
 - **Single provider and period.** The data covers six months from one payment processor, with undisclosed geography. Fraud patterns change over time, and the fraud rate already moves between our splits (3.38%, 3.90%, 3.44%).
 - **Modest scale.** At 710 MB and 590,540 rows the data fits on one machine. We therefore treat scalability experimentally: we measure how cost grows as we subsample and replicate the data and vary cores and partitions (Section [7]), rather than claiming the dataset itself requires a cluster.
+- **Feature provenance.** The construction of the anonymized features is not fully disclosed, so their availability at transaction time and potential use of historical or future information cannot be independently verified.
 
 ---
 
@@ -114,7 +125,7 @@ All models are Spark ML pipelines: the preprocessing stages from Section 4.4 fol
 - **Review budget:** the score that flags the top 5% of validation transactions. This models a fixed analyst capacity, and it is also the threshold used in the streaming experiments.
 - **Best F1:** the score that maximizes F1 on validation.
 
-**Model selection.** For each model family, the configuration with the highest validation average precision is selected and then evaluated once on the test split.
+**Model selection.** For each model family, the configuration with the highest validation average precision is selected and evaluated on the chronological test split. The corrected large-feature evaluation follows the same selection procedure but reuses the historical test split; it is therefore not a fresh independent holdout evaluation.
 
 ## 7.1 Experimental Design — Detection Performance
 
@@ -126,10 +137,10 @@ On the large feature set, which turned out best for both models, we also vary:
 - logistic regression regularization strength: 0.001, 0.01, 0.1;
 - GBT depth and number of trees: depth 5 or 7 with 50 trees, and depth 5 with 100 trees.
 
-This gives 20 validation runs in total.
+The original feature policy was evaluated across 20 validation configurations. An additional 12 large-feature configurations were evaluated using the corrected training-only policy. The corrected evaluation retained the same hyperparameter grid and class-weighting options.
 
 **Metrics.**
-- **Average precision (AP)**, the area under the precision-recall curve, is the primary metric. Unlike ROC-AUC, it reflects performance on the rare positive class [5].
+- **Average precision (AP)** summarizes precision across recall levels and is the primary metric because it emphasizes detection performance for the rare positive class [5].
 - ROC-AUC is reported for completeness.
 - At each threshold: precision, recall, F1, accuracy, the alert rate, and the confusion matrix.
 
@@ -155,8 +166,9 @@ Tuning on the large set raised validation AP to 0.386 for logistic regression (r
 | GBT | **0.414** | **0.864** | 5% budget | 6.16% | 0.281 | **0.503** | 0.361 | 0.939 | 2,046 / 5,233 / 2,018 |
 | | | | best F1 | 3.77% | **0.383** | 0.420 | **0.400** | | |
 
-**Figure 1** (`results/models/fig_test_pr_curves.png`). Test precision-recall curves.
-**Figure 2** (`results/models/fig_feature_sets.png`). Validation AP by feature set and class weighting.
+**Figure 1** (`results/models/fig_test_pr_curves.png`). Test precision-recall curves under the original feature policy.
+
+**Figure 2** (`results/models/fig_feature_sets.png`). Validation AP by feature set and class weighting under the original feature policy.
 
 **Table 3.** Top GBT feature importances (`results/models/gbt_feature_importance.csv`).
 
@@ -168,19 +180,58 @@ Tuning on the large set raised validation AP to 0.386 for logistic regression (r
 | 4 | TransactionAmt | 0.033 | 9 | card2 | 0.022 |
 | 5 | card1 | 0.030 | 10 | C11 | 0.020 |
 
+### Corrected Training-Only Feature Selection
+
+The original feature policy uses full-dataset missing-value statistics. To address this methodological limitation, all 12 large-feature configurations were evaluated using missing-value statistics calculated exclusively from the training split.
+
+The selected configurations remained unchanged: logistic regression with regularization 0.001 and GBT with depth 7 and 50 trees, both without class weighting.
+
+| Metric | Original LR | Corrected LR | Original GBT | Corrected GBT |
+| --- | ---: | ---: | ---: | ---: |
+| Encoded inputs | 318 | 294 | 318 | 294 |
+| Validation AP | 0.38648 | 0.38065 | 0.54222 | 0.54260 |
+| Test AP | 0.15458 | 0.14906 | 0.41395 | 0.39391 |
+| Test ROC-AUC | 0.80695 | 0.80573 | 0.86433 | 0.86246 |
+| Test alert rate | 6.143% | 6.088% | 6.163% | 6.241% |
+| Test precision | 0.2117 | 0.2108 | 0.2811 | 0.2856 |
+| Test recall | 0.3780 | 0.3730 | 0.5034 | 0.5180 |
+| Test F1 | 0.2714 | 0.2694 | 0.3608 | 0.3682 |
+
+Threshold-dependent metrics use the validation-derived 5% review-budget threshold.
+
+Training-only feature selection reduces the encoded dimensionality by 7.55%. Validation AP decreases by 1.51% for logistic regression and increases by approximately 0.07% for GBT. Test AP decreases by 3.57% and 4.84%, respectively.
+
+Despite the reduction in test AP, corrected GBT identifies 2,105 fraudulent transactions compared with 2,046 under the original policy, while generating 33 additional false positives. Its recall and F1 improve, although the test review workload also increases.
+
+The corrected results preserve the main finding that GBT outperforms logistic regression. However, the historical test split is reused, so this comparison is not a fresh independent holdout evaluation.
+
+### Feature Selection Sensitivity
+
+A separate sensitivity experiment compares the selected large-feature configurations under both feature policies.
+
+| Metric | Logistic regression | GBT |
+| --- | ---: | ---: |
+| Original training time (s) | 139.34 | 751.39 |
+| Training-only training time (s) | 80.01 | 331.47 |
+| Observed training time reduction | 42.58% | 55.89% |
+
+The corrected feature set shows lower observed training costs while maintaining similar validation AP. However, these timings are based on single runs and may be affected by caching, warm-up and system variability. The entire reduction cannot be attributed solely to feature removal.
+
+Corrected evaluation results are stored in `results/models/training_only/large_grid/`, and sensitivity results are stored in `results/models/feature_selection_sensitivity.csv`.
+
 ## 9.1 Discussion — Detection Performance
 
 **Accuracy is the wrong metric here.** The majority baseline has the highest accuracy (96.6%) and catches no fraud. Both models have *lower* accuracy, because each alert they raise on a legitimate transaction costs accuracy, yet GBT catches half of all fraud within the review budget. This is why the evaluation uses average precision and budget-based recall.
 
-**GBT clearly outperforms logistic regression.** On test, GBT's AP (0.414) is 2.7 times that of logistic regression (0.155) and 12 times the baseline's (0.034). At the 5% review budget, GBT catches 50% of fraud against 38% for logistic regression. Where GBT is most confident it is very precise: about 85% precision between 5% and 20% recall (Figure 1). The fraud signal sits in nonlinear, interacting features, such as count features whose effect depends on the product and card type, which trees capture and a linear model cannot.
+**GBT clearly outperforms logistic regression.** Under the original feature policy, GBT's test AP (0.414) is approximately 2.7 times that of logistic regression (0.155) and 12 times the majority baseline's (0.034). At the validation-derived review-budget threshold, GBT catches approximately 50% of test fraud against 38% for logistic regression. GBT also outperforms logistic regression under the corrected training-only policy. These results are consistent with the ability of tree ensembles to capture nonlinear relationships and feature interactions, although specific interactions were not independently investigated.
 
-**Feature selection matters more than model tuning.** Going from the small to the medium feature set raises GBT's validation AP by about 0.10. Tuning adds 0.04. The most important features are the count (C) columns, the amount, and card and address codes (Table 3). Only one V column (V45) appears in the top 20. The medium set captures most of the signal: it reaches 96% of the large set's best validation AP for GBT with 43% of the inputs and about 35% less training time at the same hyperparameters. Logistic regression, by contrast, gains most from the large set. The V columns contain pre-engineered nonlinear transformations that a linear model cannot learn itself.
+**Feature selection matters more than model tuning.** Going from the small to the medium feature set raises unweighted GBT validation AP from 0.409 to 0.502. Tuning the large-feature model raises AP from 0.506 to 0.542. The most important features include the count (C) columns, transaction amount, card and address codes (Table 3). Only one V column (V45) appears in the top 20. Under the same unweighted default hyperparameters, the medium feature set achieves approximately 99% of the large set's GBT validation AP with 43% of the encoded inputs. Logistic regression gains substantially more from the large feature set. However, the anonymized nature of the V columns prevents a definitive explanation of their contribution.
 
-**Class weighting changes little.** Balanced weights moved validation AP by at most ±0.017 and raised ROC-AUC slightly in every case (by up to 0.019). AP and ROC-AUC depend only on how transactions are ranked. Reweighting mainly shifts the score scale and moves where the threshold falls, and our thresholds are already chosen on validation. Weighting would matter for a fixed 0.5 cutoff, which we do not use.
+**Class weighting changes little.** Balanced weights moved validation AP by at most ±0.017 and raised ROC-AUC slightly in the original experiments. Neither selected model uses class weighting. This suggests that balanced weighting provides limited ranking improvement under the tested configurations, particularly when decision thresholds are already selected on validation.
 
-**Performance drops from validation to test, especially with many features.** Selected models lose AP on test: GBT 0.542 → 0.414, logistic regression 0.386 → 0.155. The small-feature logistic regression is stable (0.143 → 0.137). Part of the drop is mechanical: validation has a higher fraud rate (3.90% vs 3.44%), and AP scales with the fraud rate. The rest is temporal drift. Test transactions are about 6 weeks later than validation, and the relationships the 318-input linear model fitted have shifted. The same drift appears in alert rates: thresholds that flag 5% of validation flag about 6.1% of test for both models. A deployed system would therefore need periodic retraining and threshold recalibration, and live monitoring of the alert rate, which is what the streaming component (Section [5.x]) provides.
+**Performance drops from validation to test, especially with many features.** Under the original feature policy, selected models lose AP on test: GBT 0.542 → 0.414 and logistic regression 0.386 → 0.155. The small-feature logistic regression is more stable (0.143 → 0.137). Differences in fraud prevalence (3.90% versus 3.44%) and temporal changes in feature distributions may contribute to this decline, although their individual effects have not been isolated. Thresholds that flag 5% of validation transactions flag approximately 6.1% of test transactions for both selected models. These observations motivate periodic model evaluation, threshold recalibration and continuous alert-rate monitoring.
 
-**Note on the streaming experiments.** The streaming experiments use the original small-feature models (test AP: GBT 0.327, logistic regression 0.137), because those were the models available when the streaming component was built. DGIM and Count-Min are evaluated against exact counting on the same alert stream, so their conclusions do not depend on which classifier produces the alerts.
+**Note on the streaming experiments.** The DGIM and Count-Min replay experiments use the original small-feature models (test AP: GBT 0.327, logistic regression 0.137), because those were the models available when the streaming component was built. Approximate counting is evaluated against exact counting on the same alert stream. The separate micro-batch scoring latency experiments use the selected original large-feature models with 318 encoded inputs. Neither experiment uses the corrected training-only large-feature configuration.
 
 ---
 
@@ -189,11 +240,11 @@ Tuning on the large set raised validation AP to 0.386 for logistic regression (r
 At 590,540 rows the dataset fits on one machine, so "scaling up" cannot mean "the data no longer fits". We define it as measuring how cost grows along four axes. These are the questions a team would need answered before moving the pipeline to a larger dataset or a cluster:
 
 1. **Data volume.** We train on 25%, 50% and 100% of the training split, and on the split replicated 2× and 4× (up to 1.42 million rows). Replication keeps the data distribution fixed and isolates the effect of volume on cost. It adds no new information, so it is used only for cost measurements, never for accuracy.
-2. **Parallelism.** We run Spark with 1, 2, 4, 6 and 8 local cores on the full training split, and report speedup T(1)/T(n).
+2. **Parallelism.** We run Spark with 1, 2, 4, 6 and 8 configured local cores on the full training split and report speedup T(1)/T(n) and parallel efficiency T(1)/(n × T(n)).
 3. **Data partitioning.** We vary the input partition count from 2 to 128 at 6 cores. Partitions are Spark's unit of parallel work, so the count sets how many tasks each stage runs.
 4. **Feature dimensionality.** We compare the small, medium and large feature sets (30, 138 and 318 model inputs).
 
-Each axis is varied with the others held at the default: medium features, `local[6]`, 32 partitions, 1× data. Both models use their default hyperparameters (logistic regression with regularization 0.01; GBT with depth 5 and 50 trees).
+Each axis is varied with the others held at the default: medium features, `local[6]`, 32 partitions and 1× data. Both models use fixed hyperparameters (logistic regression with regularization 0.01; GBT with depth 5 and 50 trees), without class weighting. All scalability experiments retain the original feature policy.
 
 ## 7.2 Experimental Design — Scalability
 
@@ -203,11 +254,11 @@ Each axis is varied with the others held at the default: medium features, `local
 - Training time (wall clock).
 - Training throughput (rows per second).
 - Scoring throughput on the 118,108-row test split, with every prediction computed in Spark and not collected to the driver.
-- Peak resident memory of the Spark JVM, sampled every 0.2 s.
+- Peak resident memory of the Spark JVM during training and scoring, sampled every 0.2 s. This excludes Python process memory and does not represent total system memory consumption.
 
 There are 80 runs in total (`results/scalability/scalability_runs.csv`).
 
-**Measurement noise.** The default configuration appears in all four experiments, giving eight GBT runs. Their training times range from 54 s to 99 s (coefficient of variation 23%; 14% for logistic regression), while back-to-back repeats differ by only 6% (median). The variation is therefore drift over the roughly 2-hour session, from other activity on the laptop, not noise within a run. We compare configurations within an experiment, where the runs are adjacent in time, and treat differences under about 25% between experiments as inconclusive.
+**Measurement variability.** The default configuration appears in all four experiments, giving eight GBT runs. Their training times range from 54 s to 99 s, with a coefficient of variation of 23% for GBT and 14% for logistic regression. Back-to-back repeats differ by only 6% at the median. This indicates variability across the experimental session, although its causes were not independently measured. Comparisons therefore emphasize configurations within each experiment, and small differences between experiments should be interpreted cautiously.
 
 ## 8.2 Results — Scalability
 
@@ -238,22 +289,52 @@ There are 80 runs in total (`results/scalability/scalability_runs.csv`).
 
 ## 9.2 Discussion — Scalability
 
-**Cost grows at most linearly with data volume.** A 16× increase in rows (25% → 4×) raised training time 5.0× for logistic regression and 5.3× for GBT. Throughput *rises* with data size, from 4.0k to 6.2k rows/s for GBT between 1× and 4×, because each Spark job has fixed costs (task scheduling, the per-iteration synchronization of L-BFGS and of tree building) that larger inputs amortize. From 2× to 4×, GBT time roughly doubles (107 → 229 s), so it has reached its linear regime. This matches the algorithm: each boosting round scans every row once per tree level. Peak memory grew only from 1.6 to 1.9 GB at 4× because Spark's cache is columnar and compressed, so memory is not yet the limit.
+**Training cost grows sublinearly over the tested data-volume range.** A 16× increase in rows (25% to 4×) raises training time approximately 5.0× for logistic regression and 5.3× for GBT. GBT training throughput increases from approximately 4.0k to 6.2k rows/s between 1× and 4×, consistent with fixed processing overhead being amortized across larger workloads.
 
-**Parallel speedup is limited: 3.4× for GBT and 2.3× for logistic regression on 8 cores.** Fitting Amdahl's law to the 8-core speedups suggests that about 20% (GBT) and 36% (logistic regression) of the work is effectively serial. Logistic regression is more serial because each L-BFGS iteration ends with a driver-side update before the next distributed gradient pass. GBT parallelizes the expensive part, building split statistics over rows. Two hardware effects also contribute:
-- The M1 has only 4 performance cores. The flat speedup between 4 and 6 cores is consistent with extra tasks landing on the slower efficiency cores.
-- All cores share one memory bus.
+From 2× to 4×, GBT training time increases from approximately 107 to 229 s. Peak JVM memory remains below 2 GB at 4× replication. These observations describe the tested workload range and do not establish scaling behaviour beyond it.
 
-The final step from 6 to 8 cores is within the measurement drift between experiments and should not be over-interpreted.
+**Parallel speedup is limited: 3.4× for GBT and 2.3× for logistic regression on 8 configured Spark cores.** Parallel efficiency is calculated as speedup divided by the number of configured cores.
 
-**Partitioning is the most important setting, and the default was wrong.** GBT trains in 31 s with 4 partitions but 172 s with 128, 5.6× slower. Our default of 32, inherited from the original scripts, is 1.8× slower than the best.
-- **Too many partitions:** each boosting round runs several Spark stages, one per tree level. Every stage launches one task per partition, and each task returns split statistics for all features. Scheduling cost and the volume of statistics to merge both grow with the partition count, multiplied by 50 trees × several levels.
-- **Too few partitions:** with 2 partitions, only 2 of 6 cores have work.
-- **The optimum, 4, equals the number of performance cores.** Each stage waits for its slowest task, so tasks scheduled on efficiency cores become stragglers.
+| Configured cores | LR speedup | LR efficiency | GBT speedup | GBT efficiency |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 1.000 | 100.00% | 1.000 | 100.00% |
+| 2 | 1.683 | 84.15% | 1.655 | 82.77% |
+| 4 | 1.891 | 47.28% | 2.480 | 61.99% |
+| 6 | 1.748 | 29.13% | 2.500 | 41.67% |
+| 8 | 2.271 | 28.39% | 3.355 | 41.94% |
 
-A rule of thumb for this workload is one partition per fast core, or a few per core on a cluster, so that per-task work stays large relative to scheduling overhead.
+Applying Amdahl's law to the eight-core speedups suggests effective serial fractions of approximately 20% for GBT and 36% for logistic regression. These are illustrative estimates rather than measured serial execution fractions.
 
-**Feature dimensionality has the largest cost per unit of benefit.** Going from 30 to 318 inputs (10.6×) raises training time 6.3× for logistic regression and 2.7× for GBT, and cuts scoring throughput by 85% and 70%. Both models do work proportional to the number of inputs in every pass over the data. Logistic regression's cost grows faster partly because its fixed overhead is small, so per-input work dominates sooner, and because the optimizer may need more of its 50 allowed iterations to converge with more inputs. GBT's per-stage scheduling overhead is large (see the partition results), so per-input work is a smaller share of its total time. Combined with Section 9.1, the medium set is the best trade-off for GBT: about 96% of the best validation AP at less than half the large set's training time.
+Synchronization, scheduling overhead, shared memory bandwidth and the M1's heterogeneous performance and efficiency cores may contribute to the observed sublinear speedup. Their individual effects were not isolated experimentally.
+
+Parallel efficiency measures speedup relative to configured Spark processing slots, not actual CPU utilization.
+
+**Partitioning substantially affects training performance.** GBT trains in approximately 31 s with 4 partitions but 172 s with 128 partitions, a 5.6× increase. The default configuration of 32 partitions takes approximately 1.8× longer than the best observed configuration.
+
+- **Too many partitions:** additional tasks increase scheduling and aggregation overhead, particularly during iterative tree construction.
+- **Too few partitions:** insufficient tasks can limit the utilization of available processing resources.
+- **Best observed configuration:** four partitions produce the lowest median training time for both models under the tested workload.
+
+The results demonstrate the importance of tuning partition counts for the workload and available hardware rather than assuming that more partitions improve performance.
+
+**Feature dimensionality affects computational cost.** Increasing the original feature set from 30 to 318 encoded inputs raises training time by 6.3× for logistic regression and 2.7× for GBT, while reducing scoring throughput by approximately 85% and 70%, respectively.
+
+The following comparison combines validation AP from the original model evaluation with median performance measurements from the scalability experiments, using matching unweighted model configurations.
+
+| Model | Feature set | Validation AP | Training time (s) | Scoring throughput (rows/s) |
+| --- | --- | ---: | ---: | ---: |
+| Logistic regression | Small | 0.14253 | 8.61 | 177,047 |
+| Logistic regression | Medium | 0.19370 | 14.92 | 108,158 |
+| Logistic regression | Large | 0.37611 | 53.92 | 27,406 |
+| GBT | Small | 0.40851 | 48.37 | 97,839 |
+| GBT | Medium | 0.50229 | 59.18 | 67,108 |
+| GBT | Large | 0.50597 | 130.94 | 29,108 |
+
+For GBT, moving from medium to large increases validation AP by only 0.73%, while training time increases by approximately 121% and scoring throughput decreases by 57%. The medium feature set therefore offers a favourable cost-quality trade-off under the tested fixed configurations.
+
+For logistic regression, the same transition increases validation AP by approximately 94%, but training time increases by 261% and scoring throughput decreases by 75%.
+
+The quality and computational measurements come from separate experiments with matching feature policies and hyperparameters. This comparison does not establish the computational cost of the corrected training-only models or the tuned GBT configuration.
 
 **Projection to larger data.** Extrapolating linearly, 100× the training data (35 million rows) would take about 1.5–2 hours per GBT fit on this laptop and would no longer fit in memory. The pipeline needs no code change to run on a cluster, only a different Spark master URL. Our results suggest three things to watch at that scale:
 - Set partitions to roughly 2–3 per core, not a fixed number.
@@ -266,7 +347,7 @@ Network shuffle costs, absent in local mode, would add to the per-stage overhead
 
 ## 7.x Computational environment (for the Experimental Design section)
 
-All experiments ran on one machine:
+The original model evaluation and scalability experiments ran on the following machine:
 
 | Component | Configuration |
 | --- | --- |
@@ -275,9 +356,35 @@ All experiments ran on one machine:
 | Software | Python 3.13.3, PySpark 4.0.5, OpenJDK 17 (Amazon Corretto 17.0.6), scikit-learn 1.9.1 for metrics, NumPy 2.5.5, matplotlib |
 | Spark mode | Local mode: driver and executors in one JVM. Default `local[6]` with 8 shuffle partitions and 32 input partitions. The driver heap is set to 4 GB for model evaluation and scalability runs |
 
-Local mode runs Spark's parallel engine with threads instead of separate machines. The partitioning and parallel-execution behaviour we measure is the same as on a cluster, but it excludes network shuffle costs, which a multi-node cluster would add.
+Local mode runs Spark's parallel engine using threads on a single machine. The experiments measure local parallelism and partitioning behaviour but exclude inter-machine communication costs.
+
+The separate micro-batch scoring latency experiments were conducted on Windows 11 using an AMD processor with 16 logical CPUs, Python 3.13.18, PySpark 4.0.5, OpenJDK 17, Spark `local[6]` and a 4 GB driver heap. These specifications are documented in `docs/streaming_latency.md` and `results/streaming/frozen_model.json`.
+
+Absolute performance measurements across the two environments are not directly comparable.
 
 ---
+
+## 6.x Integration and Regression Testing (for the Implementation section)
+
+Integration testing verified dataset consistency, chronological separation, transaction uniqueness, feature selection policies, model configuration traceability, streaming handoffs and scalability measurements.
+
+Runtime verification confirmed that all 590,540 transactions were retained after preprocessing and that both models successfully generated chronologically ordered scored streams containing 118,108 transactions each.
+
+**Table. Regression testing results**
+
+| Test suite | Tests | Passed |
+|---|---:|---:|
+| Count-Min Sketch | 7 | 7 |
+| DGIM | 7 | 7 |
+| Scoring latency utilities | 15 | 15 |
+| Integration | 11 | 11 |
+| **Total** | **40** | **40** |
+
+The regression suite completed in 16.438 seconds on December 5, 2026, with no failures, errors or skipped tests.
+
+Integration testing also identified and resolved two issues: Spark filesystem path handling and the use of full-dataset missing-value statistics for historical feature selection. The latter was addressed through a training-only feature audit, explicit feature selection policies and corrected model evaluation.
+
+Verification covered component interfaces, saved experimental artifacts and selected Spark runtime operations. Full retraining and scalability experiments were not repeated as part of regression testing.
 
 ## References (main, renumber when merging)
 

@@ -187,8 +187,8 @@ def prepare_data(spark, inspect_only, validation_start_percent, test_start_perce
         raise ValueError("Split percentages must satisfy 0 < validation start < test start < 100.")
 
     # Keep source features. Each model decides which features to use.
-    transactions = spark.read.csv((RAW_DIR / "train_transaction.csv").as_uri(), header=True)
-    identity = spark.read.csv((RAW_DIR / "train_identity.csv").as_uri(), header=True)
+    transactions = spark.read.csv(str(RAW_DIR / "train_transaction.csv"), header=True)
+    identity = spark.read.csv(str(RAW_DIR / "train_identity.csv"), header=True)
 
     # Cast the join key, split key, and label to numeric types.
     transactions = (

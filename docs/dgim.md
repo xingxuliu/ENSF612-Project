@@ -11,7 +11,7 @@ Each bucket stores the timestamp of its most recent 1-bit, and its size is a pow
 
 - **Update.** A 1-bit creates a size-1 bucket. When a size has r + 1 buckets, the two oldest merge into one bucket of twice the size, which keeps the newer timestamp. The merge can cascade to larger sizes. A 0-bit only advances time.
 - **Expiry.** A bucket leaves the window when its timestamp is at or before `time - N`. Only the oldest bucket, which is in the largest level, can expire at each step.
-- **Query.** The estimate is the sum of all bucket sizes minus half the size of the oldest bucket. A running total makes full-window queries O(1). `estimate(k)` answers for any sub-window k ≤ N.
+- **Query.** The estimate is the sum of all bucket sizes minus half the size of the oldest bucket, unless that bucket has size 1. A running total makes full-window queries O(1). `estimate(k)` answers for any sub-window k ≤ N.
 
 ## Parameters and guarantees
 
@@ -21,7 +21,7 @@ Each bucket stores the timestamp of its most recent 1-bit, and its size is a pow
 | `max_buckets_per_size` (r) | Buckets allowed per size before merging (r ≥ 2) |
 
 - **Relative error is at most 1/r.** With r = 2 this is the textbook 50%. Every size below the largest keeps r − 1 or r buckets, so the 1s fully inside the window outweigh the uncertainty of the oldest bucket. The worst case is when the oldest bucket has size 2.
-- **Memory is O(r log N) buckets.** Each bucket stores a timestamp mod N in log2 N bits and the log of its size in log2 log2 N bits, which gives O(r log² N) bits in total. Exact counting needs N bits.
+- **Memory is O(r log N) buckets.** Each bucket stores a timestamp mod N in log2 N bits and the log of its size in log2 log2 N bits, which gives O(r log² N) bits in total. Exact counting needs N bits. These are theoretical storage estimates, not measured Python memory consumption.
 - **Update time is amortized O(1).** The worst case for a single update is O(log N), when merges cascade.
 
 A spot check with N = 10,000 over 50,000 random bits:

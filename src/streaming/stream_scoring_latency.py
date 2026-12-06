@@ -130,14 +130,14 @@ def environment(spark):
 def load_splits(spark, feature_set, fraud_rate):
     # The same reads, weight column and caching as evaluate_models.main(), so the refit
     # sees the same rows in the same partitions.
-    train = add_class_weights(read_split(spark, "train", feature_set), fraud_rate).cache()
-    validation = read_split(spark, "validation", feature_set).cache()
+    train = add_class_weights(read_split(spark, "train", feature_set, policy="original"), fraud_rate).cache()
+    validation = read_split(spark, "validation", feature_set, policy="original").cache()
     return train, validation
 
 
 def freeze_model(config, train, validation):
     """Refit the selected configuration and fix its review-budget threshold on validation."""
-    pipeline = Pipeline(stages=feature_stages(config["feature_set"])
+    pipeline = Pipeline(stages=feature_stages(config["feature_set"], policy="original")
                         + [make_classifier(config["model"], config["params"], config["weighted"])])
     start = time.perf_counter()
     model = pipeline.fit(train)
@@ -170,7 +170,7 @@ def freeze_model(config, train, validation):
 # ---------------------------------------------------------------- test stream
 
 def stream_schema(feature_set):
-    numeric, categorical = feature_columns(feature_set)
+    numeric, categorical = feature_columns(feature_set, policy="original")
     return StructType(
         [
             StructField("TransactionID", LongType()),
@@ -185,13 +185,13 @@ def stream_schema(feature_set):
 
 def read_test(spark, feature_set, ordered=True):
     """The test split with the stream's columns, typed as in read_split (optionally in arrival order)."""
-    numeric, categorical = feature_columns(feature_set)
+    numeric, categorical = feature_columns(feature_set, policy="original")
     path = PROCESSED_DIR / "test" / "processed_data.csv"
     data = (
         spark.read.option("header", True)
         .option("escape", '"')
         .option("multiLine", True)
-        .csv(path.as_uri())
+        .csv(str(path))
     )
     test = data.select(
         F.col("TransactionID").cast("long").alias("TransactionID"),
@@ -240,7 +240,7 @@ class PythonRecords:
     """
 
     def __init__(self, spark, feature_set):
-        numeric, categorical = feature_columns(feature_set)
+        numeric, categorical = feature_columns(feature_set, policy="original")
         self.schema = stream_schema(feature_set)
         ordered = read_test(spark, feature_set)
         count = ordered.count()
@@ -404,7 +404,7 @@ def main(model_names, batch_sizes, max_batches, warmup, python_ingest_batches):
     try:
         env = environment(spark)
         print(env)
-        first_train = read_split(spark, "train", configs[0]["feature_set"])
+        first_train = read_split(spark, "train", configs[0]["feature_set"], policy="original")
         counts = first_train.agg(F.count("*").alias("n"), F.sum("isFraud").alias("fraud")).first()
         fraud_rate = counts["fraud"] / counts["n"]
 

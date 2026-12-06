@@ -29,7 +29,7 @@ MODEL_NAMES = ("logistic_regression", "gbt")
 
 
 def classifiers():
-    # Same settings as the model scripts in src/models/.
+    # Original fixed model configurations for small-feature streaming experiments.
     return {
         "logistic_regression": LogisticRegression(
             labelCol="isFraud", featuresCol="features", family="binomial",
@@ -44,7 +44,7 @@ def classifiers():
 
 def read_cards(spark, name):
     path = PROCESSED_DIR / name / "processed_data.csv"
-    data = spark.read.option("header", True).option("escape", '"').option("multiLine", True).csv(path.as_uri())
+    data = spark.read.option("header", True).option("escape", '"').option("multiLine", True).csv(str(path))
     return data.select(
         F.col("TransactionID").cast("long").alias("TransactionID"),
         F.coalesce(F.col("card1").cast("long"), F.lit(-1)).alias("card1"),
