@@ -46,8 +46,6 @@ The medium feature set therefore offers a better cost-quality trade-off for GBT 
 
 Model quality and computational cost were measured in separate experiments using matching model configurations. These historical results do not represent the corrected training-only feature policy.
 
-The full analysis is in `report_draft_main.md`, Sections 5.2, 7.2, 8.2 and 9.2.
-
 ## Running
 
 ```

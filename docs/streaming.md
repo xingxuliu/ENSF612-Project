@@ -70,8 +70,6 @@ GBT alert stream, with error measured on every full window:
 
 Disagreements happen only when the true count is near the alarm line. Larger windows smooth the count, so agreement improves with N. Logistic regression flags only 3.9% of test transactions, so its exact count never crosses the line for N ≥ 5,000. Precision and recall are undefined there and left blank in the CSV.
 
-**Case study: the GBT alert burst** (`fig_dgim_timeline.png`, around positions 87,000–93,000). Flags in the last 5,000 jump from a typical level of about 240 to 1,122. Exact counting, DGIM r = 2 (1,062) and DGIM r = 5 (1,158) all show the spike. True fraud in the window is lower than usual (118 vs a median of 165), so the burst is a false-alarm storm. One card (`card1 = 15775`) produces 717 of the 988 alerts in that stretch, and the Count-Min top-k tracker identifies it.
-
 ### Count-Min Sketch vs exact dictionary (`results/streaming/count_min_results.csv`)
 
 The stream is GBT flagged transactions keyed by `card1`: 6,533 alerts on 926 distinct cards. Depth is 4:
@@ -86,7 +84,7 @@ The stream is GBT flagged transactions keyed by `card1`: 6,533 alerts on 926 dis
 | 1,024 | conservative | 131,072 | 0.04 | 3 | 97% | 1.0 |
 | Exact dictionary | | 59,264 | 0 | 0 | 100% | 1.0 |
 
-- **Overestimation and error bounds.** Count-Min never underestimates for positive increments. No card exceeded the ε·total additive bound in the tested configurations. The theoretical upper error bound is probabilistic.
+- **Overestimation and error bounds.** Count-Min did not underestimate counts under positive updates. Across the 48 tested configurations, 14 had a nonzero fraction of evaluated keys exceeding the ε·total additive bound; the largest observed fraction was 1.07%. The upper error bound is probabilistic, rather than a deterministic guarantee for all keys simultaneously.
 - **Conservative update roughly halves the error at the same memory.**
 - **Top-k identification is the strong use case.** Top-10 alerted cards are recovered fully from 8 Kbit with conservative update, 7× less memory than the exact dictionary, even though individual counts are off. The reported sketch memory excludes the additional O(k) storage of the top-k tracker.
 - **At this scale the exact dictionary is competitive.** It needs only about 59 Kbit because just 926 cards ever get flagged. Count-Min memory is fixed by (width, depth), while the dictionary grows with the number of distinct keys. The sketch therefore pays off at higher cardinality, for example keys combining card, address and email domain, or production volumes with millions of cards. This is a limitation of the dataset and should be discussed in the report.

@@ -10,8 +10,7 @@ import matplotlib.pyplot as plt
 
 from src.streaming.stream_simulation import STREAM_DIR
 
-# Categorical slots 1-3 of the validated reference palette (all-pairs CVD safe);
-# text and the exact reference line use neutral text inks.
+# Colors for model series, labels, and reference lines.
 SERIES = ["#257de0", "#f47230", "#00b894"]
 TEXT_PRIMARY = "#191919"
 TEXT_SECONDARY = "#666666"

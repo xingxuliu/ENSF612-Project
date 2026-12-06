@@ -26,6 +26,7 @@ import subprocess
 import sys
 import threading
 import time
+import psutil
 
 from pyspark.ml import Pipeline
 from pyspark.ml.functions import vector_to_array
@@ -55,21 +56,35 @@ class MemorySampler(threading.Thread):
 
     def __init__(self, pid, interval=0.2):
         super().__init__(daemon=True)
-        self.pid = pid
+        self.process = psutil.Process(int(pid))
         self.interval = interval
-        self.peak_kb = 0
-        self.running = True
+        self.stop_event = threading.Event()
+        self.error = None
+
+        # Keep the existing unit: KiB.
+        self.peak_kb = (self.process.memory_info().rss / 1024)
 
     def run(self):
-        while self.running:
-            result = subprocess.run(["ps", "-o", "rss=", "-p", str(self.pid)], capture_output=True, text=True)
-            if result.stdout.strip():
-                self.peak_kb = max(self.peak_kb, int(result.stdout.strip()))
-            time.sleep(self.interval)
+        try:
+            while not self.stop_event.is_set():
+                current_kb = (self.process.memory_info().rss / 1024)
+
+                self.peak_kb = max(self.peak_kb, current_kb)
+                self.stop_event.wait(self.interval)
+
+        except psutil.Error as error:
+            self.error = error
 
     def stop(self):
-        self.running = False
+        self.stop_event.set()
         self.join()
+
+        if self.error is not None:
+            raise RuntimeError("JVM memory sampling failed.") from self.error
+
+        if self.peak_kb <= 0:
+            raise RuntimeError("No valid JVM memory sample was collected.")
+
         return self.peak_kb
 
 
@@ -104,15 +119,16 @@ def run_single(config):
 
         sampler = MemorySampler(jvm_pid)
         sampler.start()
-        start = time.perf_counter()
-        model = pipeline.fit(train)
-        train_seconds = time.perf_counter() - start
 
-        # Scoring throughput: force every prediction without collecting to the driver.
-        start = time.perf_counter()
-        model.transform(test).agg(F.sum(vector_to_array(F.col("probability"))[1])).first()
-        score_seconds = time.perf_counter() - start
-        peak_kb = sampler.stop()
+        try:
+            start = time.perf_counter()
+            model = pipeline.fit(train)
+            train_seconds = time.perf_counter() - start
+            start = time.perf_counter()
+            model.transform(test).agg(F.sum(vector_to_array(F.col("probability"))[1])).first()
+            score_seconds = time.perf_counter() - start
+        finally:
+            peak_kb = sampler.stop()
 
         return {
             "train_rows": train_rows,
@@ -149,8 +165,10 @@ def orchestrate(experiments, models, repeats):
                     result = subprocess.run(command, capture_output=True, text=True, cwd=ROOT, env=env)
                     lines = [line for line in result.stdout.splitlines() if line.startswith("RESULT ")]
                     if result.returncode != 0 or not lines:
-                        print(f"FAILED {experiment} {config}\n{result.stderr[-2000:]}", flush=True)
-                        continue
+                        raise RuntimeError(f"Experiment failed: " 
+                                           f"{experiment}, {config}\n"
+                                           f"{result.stderr[-2000:]}"
+                                           )
                     measurements = json.loads(lines[-1][len("RESULT "):])
                     row = {
                         "experiment": experiment,

@@ -162,6 +162,15 @@ def freeze_model(config, train, validation):
         "refit_difference": round(refit_ap - recorded_ap, 5),
         "train_seconds": round(train_seconds, 2),
     }
+
+    numeric, categorical = feature_columns(config["feature_set"], policy="original")
+    card.update({
+        "feature_policy": "original",
+        "numeric_features": numeric,
+        "categorical_features": categorical,
+        "binary_feature": "has_identity",
+    })
+
     print(f"{config['model']}: refit in {train_seconds:.1f} s, validation AP {refit_ap:.5f} "
           f"(recorded {recorded_ap:.5f}), threshold {threshold:.6f}")
     return model, card
