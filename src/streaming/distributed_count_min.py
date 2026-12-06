@@ -49,7 +49,7 @@ def read_cards(spark):
     frames = []
     for name in SPLIT_NAMES:
         path = PROCESSED_DIR / name / "processed_data.csv"
-        data = spark.read.option("header", True).option("escape", '"').option("multiLine", True).csv(path.as_uri())
+        data = spark.read.option("header", True).option("escape", '"').option("multiLine", True).csv(str(path))
         frames.append(data.select(F.coalesce(F.col("card1").cast("long"), F.lit(-1)).alias("card1")))
     cards = frames[0]
     for frame in frames[1:]:

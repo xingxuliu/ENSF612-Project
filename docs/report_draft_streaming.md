@@ -27,7 +27,7 @@ The pipeline has four stages:
 3. **Stream scoring.** The test split (the final 20%, 118,108 transactions) is scored and sorted by `TransactionDT`, with ties broken by `TransactionID`. Each transaction receives a flag bit, `flagged = 1` if its score ≥ threshold.
 4. **Replay.** Transactions are replayed one at a time. Each flag bit updates DGIM and an exact window counter; each flagged transaction's `card1` value updates a Count-Min Sketch and an exact dictionary.
 
-Because the splits are chronological and the threshold is chosen on validation, the stream contains no information that was used for training or tuning. This mirrors deployment, where a model trained on the past scores future transactions.
+The streaming experiments use the original small-feature models. Model fitting uses the chronological training split, and thresholds are selected on validation before scoring the test split. The original feature policy uses full-dataset missing-value statistics, as discussed in the main report.
 
 ### 5.x.2 Why monitor the count of flagged transactions
 
@@ -57,7 +57,7 @@ The Count-Min Sketch is a d × w array of counters with one hash function per ro
 
 Count-Min never underestimates. Memory is w · d counters, independent of the number of distinct keys. With *conservative update* [S4], an increment raises only those of x's counters that are below the new minimum estimate. This keeps the one-sided guarantee and reduces overestimation, at the cost of reading all d counters before writing.
 
-We key the sketch by `card1` (a card identifier field) and add one count per flagged transaction. A *top-k tracker* keeps the k = 10 cards with the largest estimates seen so far, which is how an operator would find the source of an alert surge. The exact baseline is a hash map from card to count.
+We key the sketch by `card1` (an anonymized card-related attribute) and add one count per flagged transaction. An approximate top-k tracker maintains k = 10 candidate keys based on their observed cumulative frequency estimates. The exact baseline is a hash map from key to count.
 
 We evaluate widths w ∈ {32, 64, 128, 256, 512, 1024}, depths d ∈ {2, 4}, and both update rules.
 
@@ -75,7 +75,7 @@ We count transactions per `card1` over all 590,540 labeled transactions (13,553 
 
 ## 6. Implementation — Streaming Components (subsection)
 
-The streaming components are implemented in Python by the group; no streaming or sketching library is used. Spark MLlib is used only for training and scoring the models.
+The streaming components are implemented in Python by the group; no streaming or sketching library is used. Spark MLlib is used for model training and scoring, while Spark's distributed processing engine is also used for distributed Count-Min aggregation.
 
 | Module | Responsibility |
 | --- | --- |
@@ -96,10 +96,10 @@ The streaming components are implemented in Python by the group; no streaming or
 - DGIM stays within the 1/r bound for every window and for sub-windows, on random streams with several flag densities and on a bursty stream that imitates an attack;
 - the DGIM structural invariants hold after every update (r − 1 to r buckets per size, ordering by age, the running total, expiry);
 - the DGIM bucket count grows logarithmically;
-- Count-Min never underestimates and violates its ε·total bound for at most a δ fraction of keys;
-- conservative update is never worse than standard update;
-- the top-k tracker recovers the true heavy hitters;
-- merging sketches built on uneven partitions, including an empty one, reproduces the sequential sketch exactly, and sketches with different sizes, seeds or update rules are rejected.
+- Count-Min never underestimates, and the observed fraction of keys exceeding its ε·total bound is at most 2δ in the seeded test;
+- conservative update is never worse than standard update in the tested stream;
+- the top-k tracker recovers at least eight of the ten true heavy hitters in the test;
+- merging standard sketches built on uneven partitions, including an empty one, reproduces the sequential sketch exactly; incompatible sketches and conservative-update merges are rejected.
 
 In addition, the distributed experiment checks at runtime that the Spark-built sketch of all 590,540 transactions is identical, counter for counter, to a sequential one.
 
@@ -218,17 +218,39 @@ The distributed sketch was identical to the sequential sketch, and its total mat
 
 Replication multiplies every count, and every overestimate, by the replication factor.
 
+### 8.x.5 Micro-batch Scoring Latency
+
+The validation-selected logistic regression and GBT models were refitted using the original large feature set (318 encoded inputs). Test transactions were replayed chronologically in micro-batches to evaluate scoring latency, throughput and prediction consistency.
+
+**Table S6. Micro-batch scoring performance**
+
+| Batch size | LR median latency | LR throughput (tx/s) | GBT median latency | GBT throughput (tx/s) |
+|---:|---:|---:|---:|---:|
+| 1 | 700 ms | 1.4 | 931 ms | 1.1 |
+| 10 | 582 ms | 17.1 | 850 ms | 11.7 |
+| 100 | 585 ms | 169 | 844 ms | 117 |
+| 1,000 | 613 ms | 1,603 | 830 ms | 1,181 |
+| 10,000 | 866 ms | 11,293 | 1,138 ms | 8,544 |
+
+Micro-batch scores matched the corresponding one-shot scores exactly, with 100% classification flag agreement for all evaluated transactions.
+
+Batching substantially improves throughput while maintaining relatively stable processing latency up to 1,000 transactions. This indicates that fixed Spark job overhead dominates smaller batches. Python-record ingestion introduced substantially higher latency, approximately 12–13 seconds per batch of 10 transactions.
+
+**Figure S4** (`results/streaming/fig_scoring_latency.png`). Scoring latency and throughput against batch size.
+
+Batch sizes below 1,000 replayed only the first 100 batches. The experiments were conducted in Spark local mode on a separate Windows machine. Measured latency excludes batch accumulation, initial data loading, incoming record preparation and downstream DGIM and Count-Min processing. These results therefore represent scoring performance rather than end-to-end streaming latency.
+
 ---
 
 ## 9. Analysis and Discussion — Streaming (subsection)
 
 **DGIM accuracy is governed by r, and the theory is conservative.** Mean relative error is about 11%, 7% and 4% for r = 2, 3 and 5, and is essentially flat across N (Figure S1, left). The maximum observed error (46%, 23% and 13%) stays below the 1/r bound in all 18 configurations. Typical error is about a fifth of the bound. The bound is reached only in the worst case, when the oldest bucket has size 2 and lies almost entirely outside the window; usually the oldest bucket is partly inside, so the half-bucket correction is close to right.
 
-**Memory is where DGIM wins, and the gap widens with N.** The exact counter's memory grows linearly in N, while DGIM's grows only with log N (Figure S1, right). At N = 1,000, DGIM with r = 5 still uses 44% of the exact counter's memory, which is barely worth the approximation. At N = 20,000, it uses 4.1% with 3.5% mean error. For the multi-stream monitoring setting that motivates the method (one window per merchant, region or channel, or windows of millions of transactions), this is the regime that matters. Raising r from 2 to 5 roughly doubles memory and cuts error by about two thirds, a direct, tunable accuracy–memory trade-off.
+**Memory is where DGIM wins, and the gap widens with N.** The exact counter's theoretical memory grows linearly in N, while DGIM's grows as O(r log² N) bits (Figure S1, right). At N = 1,000, DGIM with r = 5 still uses 44% of the exact counter's memory, which is barely worth the approximation. At N = 20,000, it uses 4.1% with 3.5% mean error. For the multi-stream monitoring setting that motivates the method (one window per merchant, region or channel, or windows of millions of transactions), this is the regime that matters. Raising r from 2 to 5 roughly doubles memory and cuts error by about two thirds, a direct, tunable accuracy–memory trade-off.
 
-**What matters operationally is whether the alarm decision is right.** Disagreements between DGIM and exact alarms occur only when the true count is close to the alarm level. Larger windows smooth the count, so it spends less time near the level: at N = 5,000 and above, DGIM with r ≥ 3 has alarm precision and recall of at least 0.93. Small windows with r = 2 are noticeably worse (0.75 / 0.82 on GBT, 0.51 / 0.60 on logistic regression), so short windows call for a larger r. Alarm metrics are not monotone in r (for example, recall at N = 1,000 is 0.92 with r = 3 and 0.86 with r = 5). Each r produces a different error pattern near the level, and alarm agreement depends on the sign of the error near the line, not only its size.
+**What matters operationally is whether the alarm decision is right.** Disagreements between DGIM and exact alarms occur only when the true count is close to the alarm level. On the GBT stream, at N = 5,000 and above, DGIM with r ≥ 3 has alarm precision and recall of at least 0.93. Small windows with r = 2 are noticeably worse (0.75 / 0.82 on GBT, 0.51 / 0.60 on logistic regression), so short windows call for a larger r. Alarm metrics are not monotone in r (for example, recall at N = 1,000 is 0.92 with r = 3 and 0.86 with r = 5). Each r produces a different error pattern near the level, and alarm agreement depends on the sign of the error near the line, not only its size.
 
-**Case study: an alert burst that is not fraud.** On the GBT stream (Figure S2, bottom), flagged transactions in the last 5,000 jump from a typical level of about 240 to a peak of 1,122 around positions 87,000–93,000. The exact counter, DGIM r = 2 (1,062) and DGIM r = 5 (1,158) all show the spike. However, true fraud in the window at the peak is 118, *lower* than in a typical window (median 165). One card, `card1 = 15775`, produced 717 of the 988 alerts in that range. This is the situation the two summaries are designed for together: DGIM detects that the alert rate has exceeded the budget, and the Count-Min top-k tracker identifies the card responsible, so an analyst can suppress or review one entity instead of 988 alerts. The logistic regression stream shows no such spike, so this behaviour is specific to the GBT model on this card.
+**Case study: an alert burst without a corresponding increase in fraud.** On the GBT stream (Figure S2, bottom), flagged transactions in the last 5,000 jump from a typical level of about 240 to a peak of 1,122 around positions 87,000–93,000. The exact counter, DGIM r = 2 (1,062) and DGIM r = 5 (1,158) all show the spike. However, true fraud in the window at the peak is 118, lower than in a typical window (median 165). Transactions with `card1 = 15775` account for 717 of the 988 alerts in that range. This illustrates how DGIM can detect unusual alert volumes and how frequency analysis can support further investigation. The logistic regression stream shows no comparable spike.
 
 **Score drift between periods.** GBT flags exactly 5% of validation but 5.53% of test transactions, while logistic regression flags 3.91% of test. Thresholds chosen on one period do not transfer exactly to the next, so even a well-calibrated budget drifts. This is a further reason to monitor the alert rate continuously rather than assume it stays at the budget.
 
@@ -265,9 +287,9 @@ DGIM sustains about 4 million updates per second per core and Count-Min 0.8–1.
 ## 10. Conclusions — Streaming Contributions (bullets to merge)
 
 - The group implemented DGIM and Count-Min Sketch (with conservative update and top-k tracking) from scratch, with unit tests that check the theoretical guarantees, and applied them to the alert stream of models trained in Spark.
-- DGIM tracked the number of flagged transactions in the last 20,000 with 3.5% mean error using 4.1% of the exact counter's memory (r = 5). Its alarm decisions matched exact counting with precision and recall of at least 0.93 for N ≥ 5,000 and r ≥ 3.
-- Together, DGIM and Count-Min detected and explained a GBT false-alarm burst caused by a single card, a concrete use of approximate stream summaries in fraud operations.
-- Count-Min identified the top-10 alerted cards in 7× less memory than exact counting. Its per-card accuracy advantage, however, needs a higher-cardinality key space than this dataset provides.
+- On the GBT alert stream, DGIM tracked the number of flagged transactions in the last 20,000 with 3.5% mean error using 4.1% of the exact counter's theoretical memory (r = 5). Its alarm decisions matched exact counting with precision and recall of at least 0.93 for N ≥ 5,000 and r ≥ 3.
+- DGIM detected a GBT alert burst that did not correspond to an increase in actual fraud. Analysis showed that most alerts in the affected range were associated with one card-related attribute, demonstrating the potential value of combining alert-rate monitoring with frequency analysis.
+- Count-Min identified the top-10 alerted keys using approximately one-seventh of the exact dictionary's theoretical storage. Its bounded-memory advantage becomes more relevant with higher-cardinality key spaces.
 - A distributed Count-Min on Spark, built from per-partition sketches merged with a tree reduction, produced a sketch identical to the sequential one on 590,540 transactions, with communication fixed at 64 KB per partition regardless of data size. At this dataset's 13,553 cards, exact distributed counting remained faster and more accurate.
 - **Future work:** time-based windows, Spark Structured Streaming for a live source, one DGIM per merchant or region to show the multi-stream memory benefit, and high-cardinality composite keys for Count-Min.
 
@@ -278,6 +300,7 @@ DGIM sustains about 4 million updates per second per core and Count-Min 0.8–1.
 | Student | Contribution |
 | --- | --- |
 | Moshood Awari-Yusuf | Streaming simulation (chronological replay of the scored test split); DGIM and exact sliding-window counter; Count-Min Sketch with conservative update and top-k tracking; distributed Count-Min on Spark; unit tests; streaming experiments, figures and analysis |
+| Oluwatosin Okuwobi | Scalability and performance analysis; system integration; feature selection correction; model reevaluation and sensitivity analysis; integration and regression testing; defect resolution; technical documentation. |
 
 ---
 

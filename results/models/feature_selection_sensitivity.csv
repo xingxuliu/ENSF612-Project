@@ -1,0 +1,5 @@
+policy,model,params,class_weighting,num_features,train_seconds,validation_average_precision,budget_threshold,budget_flag_rate,budget_accuracy,budget_precision,budget_recall,budget_f1,budget_tn,budget_fp,budget_fn,budget_tp
+original,logistic_regression,regParam=0.001,none,318,139.34,0.38648,0.10727,0.05,0.94422,0.3326,0.4259,0.3735,109556,3941,2647,1964
+original,gbt,maxDepth=7;maxIter=50,none,318,751.39,0.54222,0.092929,0.05,0.95631,0.4535,0.5808,0.5093,110270,3227,1933,2678
+training_only,logistic_regression,regParam=0.001,none,294,80.01,0.38065,0.108022,0.05,0.94392,0.3296,0.422,0.3701,109538,3959,2665,1946
+training_only,gbt,maxDepth=7;maxIter=50,none,294,331.47,0.5426,0.090142,0.05,0.95628,0.4532,0.5804,0.5089,110268,3229,1935,2676

@@ -39,7 +39,7 @@ OUTPUT_DIR = ROOT / "results" / "scalability"
 RUNS_PATH = OUTPUT_DIR / "scalability_runs.csv"
 MODELS = ("logistic_regression", "gbt")
 DEFAULT = {"feature_set": "medium", "master": "local[6]", "partitions": 32, "scale": 1.0}
-# Default hyperparameters of each model (the first entries of the evaluate_models grids).
+# Fixed hyperparameters for controlled scalability comparisons.
 PARAMS = {"logistic_regression": {"regParam": 0.01}, "gbt": {"maxDepth": 5, "maxIter": 50}}
 
 EXPERIMENTS = {
@@ -74,7 +74,7 @@ class MemorySampler(threading.Thread):
 
 
 def scaled_train(spark, feature_set, scale, partitions):
-    train = read_split(spark, "train", feature_set)
+    train = read_split(spark, "train", feature_set, policy="original")
     if scale < 1:
         train = train.sample(withReplacement=False, fraction=scale, seed=42)
     elif scale > 1:
@@ -96,11 +96,11 @@ def run_single(config):
         counts = train.agg(F.count("*").alias("n"), F.sum("isFraud").alias("fraud")).first()
         train = add_class_weights(train, counts["fraud"] / counts["n"]).cache()
         train_rows = train.count()  # Materialize the cache so reading is not timed.
-        test = read_split(spark, "test", config["feature_set"]).repartition(config["partitions"]).cache()
+        test = read_split(spark, "test", config["feature_set"], policy="original").repartition(config["partitions"]).cache()
         test_rows = test.count()
 
         classifier = make_classifier(config["model"], PARAMS[config["model"]], weighted=False)
-        pipeline = Pipeline(stages=feature_stages(config["feature_set"]) + [classifier])
+        pipeline = Pipeline(stages=feature_stages(config["feature_set"], policy="original") + [classifier])
 
         sampler = MemorySampler(jvm_pid)
         sampler.start()
