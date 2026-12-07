@@ -96,8 +96,8 @@ def plot_dgim_tradeoff(rows, model="gbt"):
     error_ax.set_ylabel("Mean relative error")
     error_ax.set_title("Error depends on r, not N", loc="left", fontsize=9)
     memory_ax.set_yscale("log")
-    memory_ax.set_ylabel("Memory (bits, log scale)")
-    memory_ax.set_title("DGIM grows with log N; exact grows with N", loc="left", fontsize=9)
+    memory_ax.set_ylabel("Logical storage (bits, log scale)")
+    memory_ax.set_title("DGIM buckets versus exact window bits", loc="left", fontsize=9)
     memory_ax.legend(loc="upper left")
     fig.suptitle(f"DGIM accuracy and memory, {MODEL_LABELS[model].lower()} alert stream",
                  x=0.01, ha="left", color=TEXT_PRIMARY)
@@ -119,12 +119,12 @@ def plot_count_min(rows):
                     markeredgecolor="white", label=label)
         exact_bits = int(data[0]["exact_memory_bits"])
         ax.axvline(exact_bits, color=TEXT_SECONDARY, lw=1, ls="--")
-        ax.annotate(f"Exact dictionary\n({int(data[0]['distinct_flagged_cards']):,} cards)", (exact_bits, ax.get_ylim()[1]),
+        ax.annotate(f"Exact counters\n({int(data[0]['distinct_flagged_cards']):,} keys)", (exact_bits, ax.get_ylim()[1]),
                     xytext=(4, -4), textcoords="offset points", va="top", fontsize=7, color=TEXT_SECONDARY)
         ax.set_xscale("log")
         ax.set_title(MODEL_LABELS[model], loc="left", fontsize=9)
-        ax.set_xlabel("Memory (bits, log scale)")
-    axes[0, 0].set_ylabel("Mean overestimate per card")
+        ax.set_xlabel("Logical storage (bits, log scale)")
+    axes[0, 0].set_ylabel("Mean overestimate per key")
     axes[0, 0].legend(loc="upper right")
     fig.suptitle(f"Count-Min Sketch (depth {depth}): flagged count per card1", x=0.01, ha="left", color=TEXT_PRIMARY)
     fig.savefig(STREAM_DIR / "fig_count_min_error_vs_memory.png")

@@ -110,7 +110,7 @@ def plot_data_size(rows):
         x = [rows_by[(model, s)] / 1e3 for s in scales]
         y = [time_by[(model, s)] for s in scales]
         ax.plot(x, y, color=MODEL_COLORS[model], lw=2, marker="o", ms=6, markeredgecolor="white", label="Measured")
-        # Proportional reference through the original (1x) dataset.
+        # Proportional reference through the base (1x) dataset.
         if 1.0 in scales:
             x1, y1 = rows_by[(model, 1.0)] / 1e3, time_by[(model, 1.0)]
             ax.plot(x, [y1 * xi / x1 for xi in x], color=TEXT_SECONDARY, lw=1, ls="--", label="Linear in rows")
@@ -137,12 +137,11 @@ def plot_cores(rows):
         speedup = [time_by[(model, 1.0)] / time_by[(model, c)] for c in cores]
         ax.plot(cores, speedup, color=MODEL_COLORS[model], lw=2, marker="o", ms=6, markeredgecolor="white",
                 label=MODEL_LABELS[model])
-        label_end(ax, cores[-1], speedup[-1], f"{speedup[-1]:.1f}x")
     ax.set_xticks(all_cores, [str(int(c)) for c in all_cores])
-    ax.set_xlabel("Spark local cores")
-    ax.set_ylabel("Training speedup vs 1 core")
+    ax.set_xlabel("Spark local task threads")
+    ax.set_ylabel("Training speedup vs 1 task thread")
     ax.legend(loc="upper left")
-    finish(fig, "Parallel speedup (Apple M1: 4 performance + 4 efficiency cores)", SCALABILITY_DIR / "fig_cores.png")
+    finish(fig, "Local Spark parallel speedup", SCALABILITY_DIR / "fig_cores.png")
 
 
 def plot_partitions(rows):
@@ -187,10 +186,10 @@ def plot_features(rows):
         ax.set_ylim(bottom=0)
     time_ax.set_ylabel("Training time (s)")
     time_ax.set_title("Training time", loc="left", fontsize=9)
-    memory_ax.set_ylabel("Peak Spark JVM memory (GB)")
+    memory_ax.set_ylabel("Peak Spark JVM memory (GiB)")
     memory_ax.set_title("Peak memory", loc="left", fontsize=9)
     time_ax.legend(loc="upper left")
-    finish(fig, "Cost of feature dimensionality (local[6], 32 partitions)", SCALABILITY_DIR / "fig_features.png")
+    finish(fig, "Cost of feature sets (local[6], 32 partitions)", SCALABILITY_DIR / "fig_features.png")
 
 
 def main(parts):

@@ -1,123 +1,90 @@
 # Model Evaluation
 
-`src/models/evaluate_models.py` trains fraud detection models, selects configurations using validation average precision and evaluates selected models on the chronological test split.
+## Protocol
 
-## Procedure
+`src/models/evaluate_models.py` compares LR and GBT using the chronological
+training, validation and test splits. Feature selection has one implementation:
+medium/large eligibility is calculated from `training_column_audit.csv` only.
+The predefined small feature set has no data-derived selection.
 
-1. **Feature selection.** Two feature policies are supported:
-   - `original`: preserves the historical feature definitions and full-dataset missing-value audit.
-   - `training_only`: uses missing-value statistics calculated exclusively from the training split for medium and large feature selection.
+| Set | Numeric | Categorical | Binary | Total raw fields |
+|---|---:|---:|---:|---:|
+| Small | 6 | 5 | 1 | 12 |
+| Medium | 29 | 10 | 1 | 40 |
+| Large | 198 | 10 | 1 | 209 |
 
-   Non-V transaction features use a maximum missing-value
-   threshold of 60%, and V features use 50%. The predefined small feature set remains unchanged.
+Non-V transaction candidates require at most 60% training missingness. Large
+adds V fields with at most 50% training missingness. DeviceType is predefined.
+Missing numeric values are median-imputed; categories are indexed with an
+unknown-value bucket and one-hot encoded. These stages fit on training only.
+The sets increase in size but are not strictly nested: V1 is predefined in small
+and does not pass the training missingness threshold for large.
 
-2. **Training.** Logistic regression and GBT are trained on the training split. Imputation, categorical encoding and model fitting use training data only. Balanced class weights, when enabled, are calculated from training labels.
+## Configurations and selection
 
-3. **Hyperparameter grid.** The large feature set evaluates:
-   - Logistic regression: regParam = 0.001, 0.01, 0.1.
-   - GBT: (maxDepth, maxIter) = (5, 50), (7, 50), (5, 100).
-   - Class weighting: none or balanced.
+Twenty configurations are evaluated, using no weighting or balanced weights
+computed from training class frequencies:
 
-4. **Validation.** Configurations are ranked by validation
-   average precision.
+- Small and medium: LR regParam=0.01; GBT depth=5 and iterations=50, each with
+  both weighting options (8 configurations).
+- Large: LR regParam=0.001, 0.01, 0.1; GBT (depth, iterations)=(5,50), (7,50),
+  (5,100), each with both weighting options (12 configurations).
+- LR uses maxIter=50 and elasticNetParam=0; GBT uses stepSize=0.1 and seed=42.
 
-5. **Threshold selection.** The top-5% review-budget threshold and maximum-F1 threshold are determined on validation data.
+The highest validation AP selects one configuration per family. The selected
+models are evaluated on test without using test labels to choose parameters.
+The majority-class baseline uses the training fraud prior as a constant score
+and predicts legitimate transactions. Its fixed prediction is retained under
+both CSV threshold labels; the baseline itself is not F1-tuned.
 
-6. **Test evaluation.** Selected models and the majority
-   baseline are evaluated on the test split without adjusting model parameters or thresholds using test results.
+## Thresholds and metrics
 
-## Feature Sets
+Two score thresholds are fixed on validation: the lowest score inside its top
+5% and the threshold maximizing validation F1. They are applied unchanged to
+test. Score ties may exceed the calibration count, and test alert rates need
+not equal 5%. These are fixed thresholds, not an enforced production capacity.
 
-| Feature set | Original columns | Training-only columns |
-|---|---:|---:|
-| Small | 12 | 12 |
-| Medium | 45 | 40 |
-| Large | 225 | 209 |
+AP summarizes ranking; ROC-AUC is also reported. Precision, recall, F1, accuracy,
+confusion counts and alert rates describe each threshold. In imbalanced data,
+high accuracy from predicting every transaction legitimate is not useful fraud
+recall.
 
-Column counts include `has_identity` and exclude identifiers, timestamps and the target label.
-
-The original encoded feature counts are 30, 138 and 318 for small, medium and large respectively. The corrected large feature set contains 294 encoded inputs.
-
-The training-only policy removes five medium features
-(`dist1`, `M5`, `M7`, `M8`, `M9`) and eleven additional large features (`V1`–`V11`). The small feature set remains unchanged.
-
-## Results
-
-### Original Feature Policy
-
-| Model | Validation AP | Test AP | Test ROC-AUC | Budget P / R / F1 |
-|---|---:|---:|---:|---|
-| Majority baseline | — | 0.03441 | 0.50000 | 0 / 0 / 0 |
-| Logistic regression | 0.38648 | 0.15458 | 0.80695 | 0.2117 / 0.3780 / 0.2714 |
-| GBT | 0.54222 | 0.41395 | 0.86433 | 0.2811 / 0.5034 / 0.3608 |
-
-### Training-Only Feature Policy
-
-All 12 large-feature configurations were evaluated using the training-only feature policy. The selected configurations remained:
-
-- Logistic regression: regParam=0.001, no class weighting.
-- GBT: maxDepth=7, maxIter=50, no class weighting.
-
-| Model | Validation AP | Test AP | Test ROC-AUC | Budget P / R / F1 |
-|---|---:|---:|---:|---|
-| Majority baseline | — | 0.03441 | 0.50000 | 0 / 0 / 0 |
-| Logistic regression | 0.38065 | 0.14906 | 0.80573 | 0.2108 / 0.3730 / 0.2694 |
-| GBT | 0.54260 | 0.39391 | 0.86246 | 0.2856 / 0.5180 / 0.3682 |
-
-Corrected results are stored in
-`results/models/training_only/large_grid/`.
-
-### Feature Selection Sensitivity
-
-| Metric | Logistic Regression | GBT |
-|---|---:|---:|
-| Original validation AP | 0.38648 | 0.54222 |
-| Training-only validation AP | 0.38065 | 0.54260 |
-| Original training time (s) | 139.34 | 751.39 |
-| Training-only training time (s) | 80.01 | 331.47 |
-
-The corrected large feature set reduces encoded model inputs from
-318 to 294 (7.55%).
-
-Sensitivity results are stored in
-`results/models/feature_selection_sensitivity.csv`.
-
-### Findings and Limitations
-
-- GBT achieves the highest validation and test average precision under both feature policies.
-- Training-only selection reduces test AP by 3.57% for logistic regression and 4.84% for GBT.
-- Corrected GBT recall increases from 50.34% to 51.80%, while the test flag rate increases from 6.163% to 6.241%.
-- Validation-to-test performance differences may reflect changes in fraud prevalence and temporal distribution.
-- Sensitivity training times are based on single runs and may reflect caching, warm-up and system variability.
-- The corrected evaluation reuses the historical test split and is not a fresh independent holdout evaluation.
-- Historical scalability and streaming results retain their original feature configurations.
-
-Existing figures `fig_test_pr_curves.png` and
-`fig_feature_sets.png` represent the original feature policy.
-
-## Running
-
-Run the full model evaluation using the training-only feature policy:
+## Outputs and execution
 
 ```bash
-python -m src.models.evaluate_models --feature-policy training_only
+python -m src.experiments.check_training_features
+python -m src.models.evaluate_models
+python -m src.experiments.plot_results --parts models
 ```
 
-Evaluate only the previously selected configurations:
+`results/models/` contains `validation_runs.csv` (20 configurations),
+`test_results.csv` (two selected models and the baseline), downsampled
+`test_pr_curves.csv`, top-20 `gbt_feature_importance.csv` and two figures.
+`--models` and `--feature-sets` restrict a new run; outputs are replaced.
 
-```bash
-python -m src.models.evaluate_models --feature-policy training_only --feature-sets large --selected-only
-```
+Test results represent this dataset and time period, not an independent new
+holdout each time the reproducible experiment is rerun. AP can change with fraud
+prevalence as well as ranking quality; period differences do not by themselves
+prove a particular cause of drift. Feature importance is predictive association,
+not a causal explanation, especially for anonymized V fields.
 
-Options:
-- `--models logistic_regression gbt`
-- `--feature-sets small medium large`
-- `--feature-policy {original,training_only}`
-- `--selected-only`
+## Recorded results
 
-The Spark driver memory is set to 4 GB.
+All 20 configurations completed. The selected models use 294 encoded inputs.
 
-Historical results are retained in `results/models/`.
-New evaluations are saved under the corresponding feature policy directory.
-Selected-only evaluations use a separate `selected_only/` subdirectory.
-The existing `training_only/large_grid/` directory contains the archived corrected large-feature experiment. New large-feature evaluations are written directly to `training_only/`.
+| Model | Validation AP | Test AP | Test ROC-AUC | Test precision / recall / F1 |
+|---|---:|---:|---:|---|
+| logistic_regression | 0.38065 | 0.14906 | 0.80573 | 0.2108 / 0.373 / 0.2694 |
+| gbt | 0.53888 | 0.39362 | 0.86247 | 0.2855 / 0.518 / 0.3681 |
+| majority_baseline | - | 0.03441 | 0.50000 | 0.0 / 0.0 / 0.0 |
+
+Precision, recall and F1 above use the fixed validation-budget threshold.
+Configuration and threshold values are recorded at full precision in the CSVs.
+
+- logistic_regression: regParam=0.001, class weighting none; test alert rate 6.088%.
+- gbt: maxDepth=7;maxIter=50, class weighting none; test alert rate 6.243%.
+
+GBT has stronger ranking and fraud recall than the constant baseline in this
+test period. Its lower accuracy than the majority baseline reflects the cost of
+raising alerts; accuracy alone would favor missing every fraud. Neither AP nor
+F1 establishes production utility without review costs and delayed labels.

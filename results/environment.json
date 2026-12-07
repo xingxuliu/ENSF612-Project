@@ -1,0 +1,21 @@
+{
+  "platform": "Windows-11-10.0.26300-SP0",
+  "processor": "Intel64 Family 6 Model 141 Stepping 1, GenuineIntel",
+  "logical_cores": 16,
+  "physical_cores": 8,
+  "ram_gib": 15.73,
+  "python": "3.13.12",
+  "java": "openjdk version \"17.0.21.0.2\" 2026-10-22 LTS",
+  "packages": {
+    "pyspark": "4.0.5",
+    "numpy": "2.5.4",
+    "pandas": "2.3.3",
+    "scikit-learn": "1.9.1",
+    "matplotlib": "3.11.2",
+    "psutil": "7.2.2"
+  },
+  "spark_default_master": "local[6]",
+  "spark_model_driver_memory": "4g",
+  "spark_model_input_partitions": 32,
+  "jvm_rss_sampling_interval_seconds": 0.2
+}

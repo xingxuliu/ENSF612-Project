@@ -66,7 +66,7 @@ class TumblingWindowReservoirTest(unittest.TestCase):
         for item, timestamp in enumerate(timestamps):
             reservoir.add(timestamp, item)
         windows = reservoir.windows()
-        # Origin is the first timestamp, so windows are [100, 110), [110, 120), [130, 140).
+        # The first timestamp sets the window start, so windows are [100, 110), [110, 120), [130, 140).
         self.assertEqual([index for index, _ in windows], [0, 1, 3])
         self.assertEqual([sampler.seen for _, sampler in windows], [4, 2, 2])
         self.assertEqual(windows[1][1].sample, [4, 5])
@@ -75,7 +75,7 @@ class TumblingWindowReservoirTest(unittest.TestCase):
             self.assertLessEqual(len(sampler.sample), 3)
 
     def test_rejects_out_of_order(self):
-        reservoir = TumblingWindowReservoir(k=3, window_length=10, origin=0)
+        reservoir = TumblingWindowReservoir(k=3, window_length=10, start_time=0)
         reservoir.add(25, "a")
         with self.assertRaises(ValueError):
             reservoir.add(5, "b")

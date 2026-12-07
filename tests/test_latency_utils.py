@@ -14,7 +14,8 @@ from src.streaming.latency_utils import (
 
 def run(model, feature_set, weighting, params, ap):
     return {"model": model, "feature_set": feature_set, "class_weighting": weighting,
-            "params": params, "num_features": "318", "validation_average_precision": str(ap)}
+            "params": params, "num_features": str({"small": 30, "medium": 125, "large": 294}[feature_set]),
+            "validation_average_precision": str(ap)}
 
 
 class ParseParamsTest(unittest.TestCase):
@@ -31,10 +32,10 @@ class ParseParamsTest(unittest.TestCase):
 
 class SelectBestConfigTest(unittest.TestCase):
     rows = [
-        run("gbt", "small", "none", "maxDepth=5;maxIter=50", 0.40851),
-        run("gbt", "large", "none", "maxDepth=7;maxIter=50", 0.54222),
-        run("gbt", "large", "balanced", "maxDepth=5;maxIter=100", 0.52369),
-        run("logistic_regression", "large", "none", "regParam=0.001", 0.38648),
+        run("gbt", "small", "none", "maxDepth=5;maxIter=50", 0.40),
+        run("gbt", "large", "none", "maxDepth=7;maxIter=50", 0.54),
+        run("gbt", "large", "balanced", "maxDepth=5;maxIter=100", 0.52),
+        run("logistic_regression", "large", "none", "regParam=0.001", 0.38),
     ]
 
     def test_picks_highest_validation_ap(self):
@@ -42,7 +43,7 @@ class SelectBestConfigTest(unittest.TestCase):
         self.assertEqual(best["feature_set"], "large")
         self.assertEqual(best["params"], {"maxDepth": 7, "maxIter": 50})
         self.assertFalse(best["weighted"])
-        self.assertEqual(best["recorded_validation_average_precision"], 0.54222)
+        self.assertEqual(best["recorded_validation_average_precision"], 0.54)
 
     def test_ties_keep_first_row(self):
         rows = [run("gbt", "small", "none", "maxDepth=5;maxIter=50", 0.5),

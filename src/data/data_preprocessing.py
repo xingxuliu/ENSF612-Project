@@ -2,6 +2,8 @@
 
 import argparse
 import csv
+import os
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from pyspark.sql import SparkSession, functions as F
@@ -15,6 +17,8 @@ AUDIT_DIR = ROOT / "results" / "data_audit"
 
 
 def start_spark(app_name, master="local[6]", shuffle_partitions=8, driver_memory=None):
+    os.environ.setdefault("PYSPARK_PYTHON", sys.executable)
+    os.environ.setdefault("PYSPARK_DRIVER_PYTHON", sys.executable)
     builder = (
         SparkSession.builder.appName(app_name)
         .master(master)
@@ -99,8 +103,8 @@ def audit_table(data, path, row_count):
 
 
 def save_audit_report(file_records, column_records):
-    # Refuse to overwrite an existing audit.
-    AUDIT_DIR.mkdir(parents=True, exist_ok=False)
+    # Keep the source-table reports beside the separate training audit.
+    AUDIT_DIR.mkdir(parents=True, exist_ok=True)
 
     tables = [("file_summary.csv", file_records), ("column_audit.csv", column_records)]
 
@@ -115,14 +119,14 @@ def save_audit_report(file_records, column_records):
     print(f"Data audit reports saved to {AUDIT_DIR}")
 
 
-def clean_keys(data, name, original_count):
+def clean_keys(data, name, input_count):
     if data.filter(F.col("TransactionID").isNull()).take(1):
         raise ValueError(f"{name}: missing TransactionID.")
 
     repeated_ids = data.groupBy("TransactionID").count().filter(F.col("count") > 1)
     if not repeated_ids.take(1):
         print(f"{name}: removed 0 duplicate rows.")
-        return data, original_count
+        return data, input_count
 
     # Run full-row deduplication only if repeated IDs are present.
     cleaned = data.dropDuplicates()
@@ -131,7 +135,7 @@ def clean_keys(data, name, original_count):
         raise ValueError(f"{name}: conflicting rows for ID {conflicts[0]['TransactionID']}.")
 
     cleaned_count = cleaned.count()
-    print(f"{name}: removed {original_count - cleaned_count:,} duplicate rows.")
+    print(f"{name}: removed {input_count - cleaned_count:,} duplicate rows.")
     return cleaned, cleaned_count
 
 

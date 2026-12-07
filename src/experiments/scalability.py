@@ -4,7 +4,7 @@
 "Scaling up" is measured four ways on the local Spark setup:
   data_size   - train on 25%, 50% and 100% of the training split, and on the split
                 replicated 2x and 4x (up to about 1.4 million rows), to measure how
-                training time grows with data volume beyond the original dataset;
+                training time grows with data volume beyond the base dataset;
   cores       - local[1], [2], [4], [6], [8] on the full training split (speedup);
   partitions  - 2 to 128 input partitions at local[6];
   features    - the small, medium and large feature sets from evaluate_models.py.
@@ -61,7 +61,7 @@ class MemorySampler(threading.Thread):
         self.stop_event = threading.Event()
         self.error = None
 
-        # Keep the existing unit: KiB.
+        # Sample RSS in KiB; output measurements use MiB.
         self.peak_kb = (self.process.memory_info().rss / 1024)
 
     def run(self):
@@ -89,7 +89,7 @@ class MemorySampler(threading.Thread):
 
 
 def scaled_train(spark, feature_set, scale, partitions):
-    train = read_split(spark, "train", feature_set, policy="original")
+    train = read_split(spark, "train", feature_set)
     if scale < 1:
         train = train.sample(withReplacement=False, fraction=scale, seed=42)
     elif scale > 1:
@@ -111,11 +111,11 @@ def run_single(config):
         counts = train.agg(F.count("*").alias("n"), F.sum("isFraud").alias("fraud")).first()
         train = add_class_weights(train, counts["fraud"] / counts["n"]).cache()
         train_rows = train.count()  # Materialize the cache so reading is not timed.
-        test = read_split(spark, "test", config["feature_set"], policy="original").repartition(config["partitions"]).cache()
+        test = read_split(spark, "test", config["feature_set"]).repartition(config["partitions"]).cache()
         test_rows = test.count()
 
         classifier = make_classifier(config["model"], PARAMS[config["model"]], weighted=False)
-        pipeline = Pipeline(stages=feature_stages(config["feature_set"], policy="original") + [classifier])
+        pipeline = Pipeline(stages=feature_stages(config["feature_set"]) + [classifier])
 
         sampler = MemorySampler(jvm_pid)
         sampler.start()

@@ -4,8 +4,10 @@
 Used to count model-flagged transactions per card (card1) in fixed memory, and to
 track the cards with the most alerts. An exact dictionary serves as the baseline.
 
-With width w = ceil(e / epsilon) and depth d = ceil(ln(1 / delta)), every estimate
-satisfies true <= estimate <= true + epsilon * total with probability at least 1 - delta.
+With width w = ceil(e / epsilon) and depth d = ceil(ln(1 / delta)), a fixed key in an
+insertion-only stream satisfies true <= estimate <= true + epsilon * total with
+probability at least 1 - delta over the hash choices; this is not a simultaneous
+guarantee for all keys.
 """
 
 import math
