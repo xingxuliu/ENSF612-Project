@@ -10,7 +10,6 @@ model scripts) and is then held fixed, so no test information reaches the thresh
 import argparse
 import csv
 import time
-from pathlib import Path
 
 import numpy as np
 from pyspark.ml import Pipeline
