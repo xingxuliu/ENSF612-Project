@@ -12,7 +12,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from src.data.data_preprocessing import ROOT
-from src.streaming.plot_streaming import GRID, MODEL_LABELS, SERIES, TEXT_PRIMARY, TEXT_SECONDARY
+from src.streaming.plot_streaming import MODEL_LABELS, SERIES, TEXT_PRIMARY, TEXT_SECONDARY
 
 MODELS_DIR = ROOT / "results" / "models"
 SCALABILITY_DIR = ROOT / "results" / "scalability"

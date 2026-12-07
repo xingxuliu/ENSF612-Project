@@ -106,6 +106,25 @@ The scored streams contain 118,108 transactions per model, ordered by
 `(TransactionDT, TransactionID)`. They can be regenerated and are excluded from
 version control. Sampling uses known labels to simulate an offline analyst audit.
 
+## Comparing timings
+
+All recorded experiments ran on the machine in `results/environment.json`, but
+each throughput or time measures a different span of work. Compare timings within
+one experiment, not across experiments:
+
+- `evaluate_models`: test scoring time includes reading and parsing the test CSV,
+  scoring, and collecting labels and scores to the driver.
+- `score_stream`: test scoring time includes scoring, sorting by arrival order
+  and collecting the stream to the driver; the input is cached.
+- `scalability`: fit time covers the cached training input; scoring time covers
+  transform plus a Spark aggregation, with no collection to the driver.
+- `stream_scoring_latency`: micro-batches read cached slices; the one-shot
+  reference includes reading the test CSV.
+- `distributed_count_min`: exact time covers a Spark `groupBy` count collected to
+  the driver; sketch time covers per-partition sketches and their tree reduction.
+- DGIM, sequential Count-Min and reservoir sampling: per-update time of the Python
+  update loop only, excluding scoring and file I/O.
+
 ## Verification
 
 After generating the scored streams, run:

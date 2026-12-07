@@ -81,3 +81,31 @@ batches improve measured throughput while increasing buffering requirements.
 The Python-ingest comparison has different data-transfer costs and few
 measurements. These observations do not establish a maximum sustainable
 arrival rate or include the time spent waiting to fill a batch.
+
+## Findings
+
+- **A fixed cost per batch dominates.** For B=1-100, median latency stays at
+  615-636 ms for GBT and 536-538 ms for LR. Fitting median latency against B at
+  B=1,000 and 10,000 gives about 0.62 s + 0.037 ms per transaction for GBT and
+  0.55 s + 0.021 ms for LR. Every micro-batch is a separate Spark job, and job
+  scheduling, task launch and result collection cost about the same however few
+  rows it holds.
+- **Batching raises throughput almost for free up to B=1,000.** From B=1 to
+  B=1,000, throughput grows about 1,000 times (GBT 1.5 to 1,517 transactions/s)
+  while median latency rises 3% (636 to 654 ms). At B=10,000, latency grows to
+  985 ms for GBT.
+- **GBT's fixed cost is about 60-80 ms higher than LR's.** Shipping the
+  50-tree, depth-7 model to tasks with each job is a likely contributor; it was
+  not measured separately.
+- **How data enters Spark matters more than the model.** Batches built from
+  Python records take about 6.1-6.2 s each, roughly ten times the cached-slice
+  latency, for both models. A production source such as Kafka read by Spark
+  Structured Streaming delivers records to the JVM, which the cached replay
+  approximates.
+- **Context against the historical arrival rate.** The test period holds
+  118,108 transactions over 41.9 days, on average one every 30.6 s. Scoring one
+  transaction per batch (GBT median 0.636 s) is about 48 times faster than that
+  average, and B=10,000 throughput is about 300,000 times the average rate. These
+  ratios do not establish sustainable throughput at peak arrival rates. Decisions
+  well below a second per transaction would need a serving path without per-job
+  Spark overhead, for example a scorer built from the frozen model's parameters.
