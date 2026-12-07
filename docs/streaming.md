@@ -88,6 +88,19 @@ precision/recall is 1.0000/0.9796. All 18 tested DGIM configurations stayed
 within their stated error bounds. LR has no exact alarms in this particular
 N=20,000 configuration; its alarm precision/recall are therefore undefined.
 
+**GBT alert burst** (`fig_dgim_timeline.png`). Around stream positions
+87,000-93,000, flagged transactions among the last 5,000 rise from a median of
+240 to a peak of 1,122 at position 91,175. Exact counting, DGIM r=2 (1,062) and
+DGIM r=5 (1,158) all show the spike. True fraud in the peak window is 118, below
+the median of 165, so the burst is a rise in false alarms rather than in fraud.
+`card1` 15775 produces 717 of the 988 alerts in that range, none fraudulent. It
+is also the most-alerted key over the whole stream (1,028 of 6,533 alerts); with
+width 64, depth 4 and conservative updates (8,192 bits), the Count-Min top-10
+tracker ranks it first and recovers the exact top 10. DGIM shows that alert
+volume is abnormal; Count-Min identifies the key responsible.
+[reservoir_sampling.md](reservoir_sampling.md) shows that missed fraud stayed
+at its usual level during the burst.
+
 For GBT with Count-Min width 128, depth 4 and conservative updates, top-10
 recall is 1.00; mean count overestimate is 6.576
 and maximum is 56. Counter payload is 16,384 bits
