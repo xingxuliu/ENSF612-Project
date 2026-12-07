@@ -62,10 +62,17 @@ class TestIntegration(unittest.TestCase):
         validation = read_csv(RESULTS / 'models/validation_runs.csv')
         self.assertCountEqual([r['model'] for r in recipes], MODELS)
         for recipe in recipes:
+            numeric, categorical = feature_columns(recipe['feature_set'])
+            self.assertEqual(recipe['numeric_features'], numeric)
+            self.assertEqual(recipe['categorical_features'], categorical)
+            self.assertEqual(recipe['binary_feature'], 'has_identity')
             best = max((r for r in validation if r['model'] == recipe['model']), key=lambda r: float(r['validation_average_precision']))
             self.assertEqual(recipe['feature_set'], best['feature_set'])
             self.assertEqual(recipe['model_inputs'], int(best['num_features']))
             self.assertEqual(recipe['class_weighting'], best['class_weighting'])
+            params = {k: float(v) if k == 'regParam' else int(v)
+                      for k, v in (part.split('=') for part in best['params'].split(';'))}
+            self.assertEqual(recipe['params'], params)
             self.assertAlmostEqual(recipe['recorded_validation_average_precision'], float(best['validation_average_precision']), places=5)
             self.assertTrue(0 <= recipe['threshold'] <= 1)
 
@@ -92,6 +99,12 @@ class TestIntegration(unittest.TestCase):
         rows = read_csv(RESULTS / 'streaming/scoring_latency_check.csv')
         self.assertTrue(rows)
         self.assertEqual({r['model'] for r in rows}, set(MODELS))
+        expected = [(model, 'micro_batch', 'spark', size)
+                    for model in MODELS for size in (1, 10, 100, 1000, 10000)]
+        expected += [(model, 'one_shot', 'csv', len(self.splits['test'])) for model in MODELS]
+        expected += [(model, 'micro_batch', 'python', 10) for model in MODELS]
+        actual = [(r['model'], r['mode'], r['ingest'], int(r['batch_size'])) for r in rows]
+        self.assertCountEqual(actual, expected)
         for r in rows:
             self.assertGreater(int(r['compared_transactions']), 0)
             self.assertAlmostEqual(float(r['flag_agreement']), 1.0)
@@ -122,59 +135,36 @@ class TestIntegration(unittest.TestCase):
                 self.assertTrue(math.isclose(throughput, count / seconds, rel_tol=0.01), r)
             self.assertGreater(float(r['peak_jvm_rss_mb']), 0)
 
-    def test_feature_policy_counts(self):
-        expected = {
-            "original": {"small": 12, "medium": 45, "large": 225},
-            "training_only": {"small": 12, "medium": 40, "large": 209},
-        }
+    def test_feature_counts(self):
+        for name, count in {"small": 12, "medium": 40, "large": 209}.items():
+            numeric, categorical = feature_columns(name)
+            self.assertEqual(len(numeric) + len(categorical) + 1, count)
 
-        for policy, feature_sets in expected.items():
-            for feature_set, count in feature_sets.items():
-                with self.subTest(policy=policy, feature_set=feature_set):
-                    numeric, categorical = feature_columns(feature_set, policy)
-                    self.assertEqual(len(numeric) + len(categorical) + 1, count)
-
-        for feature_set in ("small", "medium", "large"):
-            self.assertEqual(
-                feature_columns(feature_set),
-                feature_columns(feature_set, "original"),
-            )
     def test_training_only_feature_selection(self):
-        removed_medium = {"dist1", "M5", "M7", "M8", "M9"}
-        removed_large = removed_medium | {f"V{i}" for i in range(1, 12)}
+        audit = read_csv(RESULTS / "data_audit/training_column_audit.csv")
+        self.assertTrue(all(int(r["total_rows"]) == len(self.splits["train"]) for r in audit))
+        missing = {r["column"]: float(r["missing_percent"]) for r in audit}
+        for name in ("medium", "large"):
+            numeric, categorical = feature_columns(name)
+            for column in numeric + categorical:
+                if column != "DeviceType":
+                    limit = 50 if column.startswith("V") and column[1:].isdigit() else 60
+                    self.assertLessEqual(missing[column], limit)
+            expected_v = {c for c, pct in missing.items()
+                          if c.startswith("V") and c[1:].isdigit() and pct <= 50}
+            actual_v = {c for c in numeric if c.startswith("V") and c[1:].isdigit()}
+            self.assertEqual(actual_v, expected_v if name == "large" else set())
 
-        for feature_set, removed in (
-            ("small", set()),
-            ("medium", removed_medium),
-            ("large", removed_large),
-        ):
-            with self.subTest(feature_set=feature_set):
-                original_n, original_c = feature_columns(feature_set, "original")
-                corrected_n, corrected_c = feature_columns(feature_set, "training_only")
-
-                self.assertEqual(
-                    corrected_n,
-                    [c for c in original_n if c not in removed],
-                )
-                self.assertEqual(
-                    corrected_c,
-                    [c for c in original_c if c not in removed],
-                )
-    def test_feature_policy_safety(self):
-        excluded = {"TransactionID", "TransactionDT", "isFraud"}
-
-        for policy in ("original", "training_only"):
-            for feature_set in ("small", "medium", "large"):
-                with self.subTest(policy=policy, feature_set=feature_set):
-                    numeric, categorical = feature_columns(feature_set, policy)
-                    features = numeric + categorical
-
-                    self.assertFalse(excluded.intersection(features))
-                    self.assertEqual(len(features), len(set(features)))
-                    self.assertIn("DeviceType", categorical)
-
+    def test_feature_safety(self):
+        for name in ("small", "medium", "large"):
+            numeric, categorical = feature_columns(name)
+            features = numeric + categorical
+            self.assertFalse({"TransactionID", "TransactionDT", "isFraud"}.intersection(features))
+            self.assertEqual(len(features), len(set(features)))
+            self.assertIn("DeviceType", categorical)
         with self.assertRaises(ValueError):
-            feature_columns("large", "invalid")
-            
-if __name__ == '__main__':
+            feature_columns("invalid")
+
+
+if __name__ == "__main__":
     unittest.main()

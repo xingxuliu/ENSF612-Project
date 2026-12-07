@@ -29,7 +29,7 @@ MODEL_NAMES = ("logistic_regression", "gbt")
 
 
 def classifiers():
-    # Original fixed model configurations for small-feature streaming experiments.
+    # Predefined model configurations for small-feature streaming experiments.
     return {
         "logistic_regression": LogisticRegression(
             labelCol="isFraud", featuresCol="features", family="binomial",

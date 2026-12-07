@@ -3,9 +3,9 @@
 
 1. Freeze. The best configuration of each model family is read from
    results/models/validation_runs.csv (selected by validation average precision in
-   evaluate_models.py) and refit on the train split exactly as evaluate_models.py does.
-   The top-5% review-budget threshold is fixed on validation. Spark cannot save models
-   on Windows without winutils.exe, so each model is frozen as a recipe (configuration,
+   evaluate_models.py) and refit on the train split with the same pipeline settings.
+   The top-5% review-budget threshold is fixed on validation. For portable execution,
+   each model is frozen as a recipe (configuration,
    seed and threshold) in results/streaming/frozen_model.json, and the refit is checked
    against the recorded validation average precision.
 
@@ -21,9 +21,8 @@
    --max-batches batches.
 
 4. Python ingest (comparison). A few batches enter Spark as new DataFrames built from
-   Python records (spark.createDataFrame). On Windows this path costs about 10 s per
-   batch whatever its size (measured with a diagnostic on the development laptop), which
-   is why the replay keeps the stream inside Spark. It is recorded for the report.
+   Python records (spark.createDataFrame). This measures the additional worker and
+   record-transfer overhead separately from the cached Spark replay.
 
 Outputs in results/streaming/: frozen_model.json, scoring_latency.csv,
 scoring_latency_check.csv and fig_scoring_latency.png.
@@ -42,7 +41,6 @@ import argparse
 import csv
 import json
 import platform
-import subprocess
 import time
 from datetime import datetime, timezone
 
@@ -85,7 +83,7 @@ DEFAULT_MAX_BATCHES = 100  # smaller batch sizes replay this many batches
 DEFAULT_WARMUP = 5  # first batches of each replay excluded from the statistics
 DRIVER_MEMORY = "4g"  # same as evaluate_models.py
 PYTHON_INGEST_BATCH = 10  # batch size of the Python-ingest comparison
-DEFAULT_PYTHON_INGEST_BATCHES = 10  # about 10 s each on Windows
+DEFAULT_PYTHON_INGEST_BATCHES = 10  # short comparison with the cached Spark replay
 
 LATENCY_FIELDS = [
     "model", "mode", "ingest", "batch_size", "full_stream", "batches_run", "warmup_batches",
@@ -106,15 +104,6 @@ def load_csv(path):
         return list(csv.DictReader(file))
 
 
-def git_commit():
-    try:
-        result = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True,
-                                text=True, check=True)
-        return result.stdout.strip()
-    except (OSError, subprocess.CalledProcessError):
-        return None
-
-
 def environment(spark):
     return {
         "platform": platform.platform(),
@@ -128,16 +117,16 @@ def environment(spark):
 
 
 def load_splits(spark, feature_set, fraud_rate):
-    # The same reads, weight column and caching as evaluate_models.main(), so the refit
-    # sees the same rows in the same partitions.
-    train = add_class_weights(read_split(spark, "train", feature_set, policy="original"), fraud_rate).cache()
-    validation = read_split(spark, "validation", feature_set, policy="original").cache()
+    # Use the same input rows, weight column, partition count and caching settings
+    # as evaluate_models.main(). Record validation AP to check the refit.
+    train = add_class_weights(read_split(spark, "train", feature_set), fraud_rate).cache()
+    validation = read_split(spark, "validation", feature_set).cache()
     return train, validation
 
 
 def freeze_model(config, train, validation):
     """Refit the selected configuration and fix its review-budget threshold on validation."""
-    pipeline = Pipeline(stages=feature_stages(config["feature_set"], policy="original")
+    pipeline = Pipeline(stages=feature_stages(config["feature_set"])
                         + [make_classifier(config["model"], config["params"], config["weighted"])])
     start = time.perf_counter()
     model = pipeline.fit(train)
@@ -163,9 +152,9 @@ def freeze_model(config, train, validation):
         "train_seconds": round(train_seconds, 2),
     }
 
-    numeric, categorical = feature_columns(config["feature_set"], policy="original")
+    numeric, categorical = feature_columns(config["feature_set"])
     card.update({
-        "feature_policy": "original",
+        "feature_selection": "training_split_missingness",
         "numeric_features": numeric,
         "categorical_features": categorical,
         "binary_feature": "has_identity",
@@ -179,7 +168,7 @@ def freeze_model(config, train, validation):
 # ---------------------------------------------------------------- test stream
 
 def stream_schema(feature_set):
-    numeric, categorical = feature_columns(feature_set, policy="original")
+    numeric, categorical = feature_columns(feature_set)
     return StructType(
         [
             StructField("TransactionID", LongType()),
@@ -194,7 +183,7 @@ def stream_schema(feature_set):
 
 def read_test(spark, feature_set, ordered=True):
     """The test split with the stream's columns, typed as in read_split (optionally in arrival order)."""
-    numeric, categorical = feature_columns(feature_set, policy="original")
+    numeric, categorical = feature_columns(feature_set)
     path = PROCESSED_DIR / "test" / "processed_data.csv"
     data = (
         spark.read.option("header", True)
@@ -249,7 +238,7 @@ class PythonRecords:
     """
 
     def __init__(self, spark, feature_set):
-        numeric, categorical = feature_columns(feature_set, policy="original")
+        numeric, categorical = feature_columns(feature_set)
         self.schema = stream_schema(feature_set)
         ordered = read_test(spark, feature_set)
         count = ordered.count()
@@ -356,7 +345,7 @@ def plot(latency_path, figure_path):
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    from matplotlib.ticker import FuncFormatter, NullFormatter
+    from matplotlib.ticker import FuncFormatter, LogLocator, NullFormatter
 
     rows = load_csv(latency_path)
     models = list(dict.fromkeys(row["model"] for row in rows))
@@ -385,6 +374,7 @@ def plot(latency_path, figure_path):
                      ylabel="Latency per batch (ms)", title="Time from batch arrival to alerts")
     throughput_axis.set(xscale="log", yscale="log", xlabel="Micro-batch size (transactions)",
                         ylabel="Throughput (transactions/s)", title="Scoring throughput")
+    latency_axis.yaxis.set_major_locator(LogLocator(base=10, subs=(1, 2, 5)))
     plain = FuncFormatter(lambda value, _: f"{value:,.0f}")
     for axis in (latency_axis, throughput_axis):
         for ticks in (axis.xaxis, axis.yaxis):
@@ -413,7 +403,7 @@ def main(model_names, batch_sizes, max_batches, warmup, python_ingest_batches):
     try:
         env = environment(spark)
         print(env)
-        first_train = read_split(spark, "train", configs[0]["feature_set"], policy="original")
+        first_train = read_split(spark, "train", configs[0]["feature_set"])
         counts = first_train.agg(F.count("*").alias("n"), F.sum("isFraud").alias("fraud")).first()
         fraud_rate = counts["fraud"] / counts["n"]
 
@@ -498,7 +488,6 @@ def main(model_names, batch_sizes, max_batches, warmup, python_ingest_batches):
         "selection": "highest validation average precision per model in results/models/validation_runs.csv",
         "review_budget": REVIEW_BUDGET,
         "chosen_model": chosen,
-        "git_commit": git_commit(),
         "environment": env,
         "replay": {"batch_sizes": list(batch_sizes), "full_stream_min_batch_size": FULL_STREAM_MIN,
                    "max_batches_below_that": max_batches, "warmup_batches": warmup,

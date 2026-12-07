@@ -4,9 +4,9 @@
 Each partition builds a local sketch (same width, depth and seed, so the same hash
 functions), and the local sketches are combined with a tree reduction of counter-wise
 sums. Because Count-Min is mergeable, the result is identical to a sketch built in one
-sequential pass. The data sent between tasks is one w x d table per partition,
-independent of the number of distinct keys. The exact alternative, a groupBy count,
-must shuffle one record per distinct key per partition.
+sequential pass. The estimated logical counter payload is w x d x 8 bytes per partition,
+excluding serialization and Spark communication overhead. The exact comparison
+estimates one 16-byte record per distinct key per partition.
 
 Experiment: count transactions per card1 over all 590,540 labeled transactions,
 replicated up to 16x (about 9.4 million rows), and over several partition counts.

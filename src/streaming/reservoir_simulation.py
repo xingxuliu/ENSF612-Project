@@ -28,7 +28,7 @@ from src.streaming.stream_simulation import MODEL_NAMES, STREAM_DIR, load_stream
 
 
 K_VALUES = (100, 500, 1_000, 2_000, 5_000)
-SEEDS = 1_000  # 200 left about +-1.5 points of noise in the 95% coverage estimate.
+SEEDS = 1_000  # Repeated samples for empirical interval coverage.
 WINDOW_SECONDS = 7 * 24 * 3600  # TransactionDT is in seconds.
 WINDOW_K = 1_000
 TIMING_REPEATS = 5
@@ -115,10 +115,10 @@ def uniform_experiment(model, flags, labels, seeds):
 
 
 def window_experiment(model, flags, labels, times, seeds):
-    origin = times[0]
+    start_time = times[0]
     exact = {}
     for flag, label, moment in zip(flags, labels, times):
-        window = exact.setdefault((moment - origin) // WINDOW_SECONDS, {
+        window = exact.setdefault((moment - start_time) // WINDOW_SECONDS, {
             "transactions": 0, "flagged": 0, "true_positives": 0, "unflagged": 0, "missed": 0,
             "first": moment, "last": moment,
         })
@@ -133,7 +133,7 @@ def window_experiment(model, flags, labels, times, seeds):
 
     runs = {index: {"estimates": [], "recalls": [], "covered": 0} for index in exact}
     for seed in range(seeds):
-        reservoir = TumblingWindowReservoir(WINDOW_K, WINDOW_SECONDS, seed=seed, origin=origin)
+        reservoir = TumblingWindowReservoir(WINDOW_K, WINDOW_SECONDS, seed=seed, start_time=start_time)
         for index, (flag, moment) in enumerate(zip(flags, times)):
             if not flag:
                 reservoir.add(moment, index)

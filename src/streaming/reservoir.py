@@ -2,8 +2,9 @@
 """Reservoir sampling (Algorithm R, Vitter 1985) and the estimators used to turn an audited
 sample of unflagged transactions into an estimate of missed fraud.
 
-The model flags the top 5% of transactions, and analysts review those, so true positives
-are known. The other 95% are never reviewed, so false negatives are invisible. A reservoir
+A validation-calibrated score threshold determines the alerts. The simulation assumes
+analysts review alerts, so true positives are known. False negatives among unflagged
+records are invisible without an additional audit. A reservoir
 keeps a uniform random sample of k unflagged transactions from the stream in O(k) memory
 without knowing the stream length; auditing only those k gives an estimate of how many
 frauds the model missed.
@@ -51,21 +52,21 @@ class TumblingWindowReservoir:
     seed fixes the whole run.
     """
 
-    def __init__(self, k, window_length, seed=None, origin=None):
+    def __init__(self, k, window_length, seed=None, start_time=None):
         if window_length <= 0:
             raise ValueError("window_length must be positive.")
         self.k = k
         self.window_length = window_length
-        self.origin = origin
+        self.start_time = start_time
         self._rng = random.Random(seed)
         self.closed = []  # (window index, ReservoirSampler) of finished windows
         self.current = None
         self.current_index = None
 
     def add(self, timestamp, item):
-        if self.origin is None:
-            self.origin = timestamp
-        index = (timestamp - self.origin) // self.window_length
+        if self.start_time is None:
+            self.start_time = timestamp
+        index = (timestamp - self.start_time) // self.window_length
         if index != self.current_index:
             if self.current_index is not None and index < self.current_index:
                 raise ValueError("Items must arrive in timestamp order.")

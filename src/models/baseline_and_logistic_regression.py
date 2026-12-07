@@ -1,5 +1,4 @@
 # baseline_and_logistic_regression.py
-import numpy as np
 from pyspark.ml import Pipeline
 from pyspark.ml.classification import LogisticRegression
 from pyspark.ml.feature import Imputer, OneHotEncoder, StringIndexer, VectorAssembler
@@ -8,9 +7,6 @@ from pyspark.sql import functions as F
 from sklearn.metrics import average_precision_score, confusion_matrix, precision_recall_fscore_support
 from src.data.data_preprocessing import PROCESSED_DIR, start_spark
 
-# Historical fixed threshold retained for baseline comparison.
-# Validation-derived budget and percentile thresholds are evaluated separately.
-THRESHOLD = 0.104776
 # Feature selection.
 NUMERIC_FEATURES = ["TransactionAmt", "C1", "C2", "D1", "dist1", "V1"]
 CATEGORICAL_FEATURES = ["ProductCD", "card4", "card6", "M4", "DeviceType"]
@@ -89,7 +85,6 @@ def main():
         maxIter=50,
         regParam=0.01,
         elasticNetParam=0.0,
-        threshold=THRESHOLD,
     )
 
     try:
@@ -114,18 +109,8 @@ def main():
             "TransactionID",
             "isFraud",
             vector_to_array(F.col("probability"))[1].alias("score"),
-            F.col("prediction").cast("int").alias("prediction"),
         ).collect()
-        print_budget_metrics("Logistic regression", rows)
         labels = [row["isFraud"] for row in rows]
-
-        scores = np.array([row["score"] for row in rows], dtype=float)
-        p90, p95, p99 = np.quantile(scores, [0.90, 0.95, 0.99])
-        print("\nValidation fraud scores")
-        print(f"  Maximum: {scores.max():.6f}")
-        print(f"  P90:     {p90:.6f}")
-        print(f"  P95:     {p95:.6f}")
-        print(f"  P99:     {p99:.6f}")
 
         print(f"Training rows: {train_rows:,}")
         print(f"Validation rows: {len(rows):,}")
@@ -136,22 +121,7 @@ def main():
             [prior] * len(rows),
             [majority_class] * len(rows),
         )
-        print_metrics(
-            f"Logistic regression (threshold={THRESHOLD:.6f})",
-            labels,
-            [row["score"] for row in rows],
-            [row["prediction"] for row in rows],
-        )
-        for name, threshold in [("P99", p99), ("P95", p95), ("P90", p90)]:
-            # For this comparison, flag scores at or above the cutoff.
-            flags = (scores >= threshold).astype(int)
-
-            print_metrics(
-                f"Logistic regression ({name}, threshold={threshold:.6f})",
-                labels,
-                scores,
-                flags,
-            )
+        print_budget_metrics("Logistic regression", rows)
     finally:
         spark.stop()
 
